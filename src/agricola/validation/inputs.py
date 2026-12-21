@@ -93,6 +93,15 @@ def _prepare_idx_sample(idx_sample: ArrayLike | None, N_pgen: int) -> Array | No
     return idx_sample
 
 
+def _validate_sample_count(idx_sample: Array | None, N_pgen: int, N: int) -> None:
+    """Check that the genotype samples selected line up one-to-one with the rows of Y."""
+    N_geno = N_pgen if idx_sample is None else idx_sample.shape[0]
+    if N_geno != N:
+        raise ValueError(
+            f"Number of genotype samples ({N_geno}) does not match number of rows in Y ({N})"
+        )
+
+
 def validate_level0_inputs(
     datasets: list[LancData],
     Y: ArrayLike,
@@ -129,6 +138,7 @@ def validate_level0_inputs(
     N_pgen = datasets[0].pgen.get_raw_sample_ct()
     if idx_sample is not None:
         idx_sample = _prepare_idx_sample(idx_sample, N_pgen)
+    _validate_sample_count(idx_sample, N_pgen, N)
 
     return (Y, X, train_mask, test_mask, h2_prior, idx_sample)
 
@@ -232,6 +242,7 @@ def validate_step2_inputs(
     N_pgen = datasets[0].pgen.get_raw_sample_ct()
     if idx_sample is not None:
         idx_sample = _prepare_idx_sample(idx_sample, N_pgen)
+    _validate_sample_count(idx_sample, N_pgen, N)
 
     return (
         Y,

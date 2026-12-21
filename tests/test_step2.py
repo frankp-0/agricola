@@ -430,3 +430,14 @@ def test_step2_valid_input_bt(tmp_path, toy_data):
         "bt",
         adjust_lanc=True,
     )
+
+
+def test_step2_sample_count_mismatch_error(toy_data):
+    """Genotype samples selected by idx_sample must line up with the rows of Y."""
+    Y, X, step1_predictions = valid_inputs()
+    phenotypes = [str(i) for i in range(3)]
+    idx_sample = np.arange(Y.shape[0] - 1, dtype=np.uint32)
+    with pytest.raises(ValueError, match="does not match number of rows in Y"):
+        validate_step2_inputs(
+            toy_data, Y, X, phenotypes, step1_predictions, 1000, idx_sample, None, "score", "qt"
+        )

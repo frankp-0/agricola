@@ -48,6 +48,7 @@ def _read_psam(path: str | Path) -> DataFrame:
 
     if "IID" not in df.columns:
         raise ValueError("IID column not found in psam")
+    _check_unique_iids(df, path)
     return df
 
 
@@ -84,8 +85,16 @@ def _read_pheno_covar(path: str | Path) -> DataFrame:
         df = pd.read_csv(path, sep=r"[ \t]", header=None, names=names, engine="python")
 
     if "IID" not in df.columns:
-        raise ValueError("IID column not found in psam")
+        raise ValueError(f"IID column not found in {path}")
+    _check_unique_iids(df, path)
     return df
+
+
+def _check_unique_iids(df: DataFrame, path: str | Path) -> None:
+    duplicated = df["IID"].astype(str).duplicated(keep=False)
+    if duplicated.any():
+        examples = sorted(set(df.loc[duplicated, "IID"].astype(str)))[:5]
+        raise ValueError(f"Duplicate IIDs in {path}: {', '.join(examples)}")
 
 
 def load_pheno_and_covars(
@@ -207,6 +216,11 @@ def load_lanc_data(
             lancs = [line.strip() for line in file if line.strip()]
     else:
         lancs = lanc_file
+    if len(lancs) != len(plinks):
+        raise typer.BadParameter(
+            f"Number of lanc files ({len(lancs)}) must match number of plink "
+            f"prefixes ({len(plinks)}), in the same order"
+        )
 
     import logging
 

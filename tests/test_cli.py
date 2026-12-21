@@ -10,10 +10,11 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from agricola.cli import app
-from agricola.cli.data import load_pheno_and_covars, load_samples
+from agricola.cli.data import load_lanc_data, load_pheno_and_covars, load_samples
 from agricola.validation.inputs import _prepare_x
 
 runner = CliRunner()
@@ -209,3 +210,18 @@ def test_load_samples_filters_in_psam_order(tmp_path):
     samples, samples_psam = load_samples(["tests/data/chr20"], str(samples_file))
     assert samples == ["Sample_2", "Sample_5"]
     assert samples_psam[:2] == ["Sample_1", "Sample_2"]
+
+
+def test_load_lanc_data_rejects_count_mismatch():
+    plinks = [f"tests/data/chr{c}" for c in (20, 21)]
+    with pytest.raises(typer.BadParameter, match="must match number of plink"):
+        load_lanc_data(plinks, None, ["tests/data/chr20.lanc"], None, None)
+
+
+def test_duplicate_iids_in_pheno_file_rejected(tmp_path):
+    pheno_file = tmp_path / "pheno.tsv"
+    pheno_file.write_text("#IID\ty\nSample_1\t0.1\nSample_2\t0.2\nSample_1\t0.3\n")
+    with pytest.raises(ValueError, match=r"Duplicate IIDs.*Sample_1"):
+        load_pheno_and_covars(
+            str(pheno_file), None, None, None, None, None, None, None, ["Sample_1", "Sample_2"]
+        )
