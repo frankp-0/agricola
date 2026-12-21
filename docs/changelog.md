@@ -2,9 +2,24 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.6.0] - 2026-12-21
+
+[v1.6.0]: https://github.com/frankp-0/agricola/compare/v1.5.0...v1.6.0
+
+### Added
+
+- `--debug-dump-path` option for `agricola step2` on the command line
+
+### Fixed
+
+- `LOG10P_CCT` was `-inf` when P_HET or P_HOM fell below ~1e-16
+- Binary-trait level 1 cross-validation omitted the covariate offset from the
+  log-likelihood, which could select a suboptimal penalty. Re-running step 1 is
+  recommended for binary traits.
+
 ## [v1.5.0] - 2026-09-24
 
-[v1.5.0]: https://github.com/frankp-0/agricola/compare/v1.4.0...v1.5.0>
+[v1.5.0]: https://github.com/frankp-0/agricola/compare/v1.4.0...v1.5.0
 
 ### Added
 
@@ -16,7 +31,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.4.0] - 2026-09-12
 
-[v1.4.0]: https://github.com/frankp-0/agricola/compare/v1.3.5...v1.4.0>
+[v1.4.0]: https://github.com/frankp-0/agricola/compare/v1.3.5...v1.4.0
 
 ### Added
 
@@ -24,7 +39,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.3.5] - 2026-09-12
 
-[v1.3.5]: https://github.com/frankp-0/agricola/compare/v1.3.4...v1.3.5>
+[v1.3.5]: https://github.com/frankp-0/agricola/compare/v1.3.4...v1.3.5
 
 ### Fixed
 
@@ -32,7 +47,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.3.4] - 2026-09-11
 
-[v1.3.4]: https://github.com/frankp-0/agricola/compare/v1.3.3...v1.3.4>
+[v1.3.4]: https://github.com/frankp-0/agricola/compare/v1.3.3...v1.3.4
 
 ### Fixed
 
@@ -40,7 +55,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.3.3] - 2026-09-11
 
-[v1.3.3]: https://github.com/frankp-0/agricola/compare/v1.3.2...v1.3.3>
+[v1.3.3]: https://github.com/frankp-0/agricola/compare/v1.3.2...v1.3.3
 
 ### Fixed
 
@@ -48,7 +63,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.3.2] - 2026-09-10
 
-[v1.3.2]: https://github.com/frankp-0/agricola/compare/v1.3.1...v1.3.2>
+[v1.3.2]: https://github.com/frankp-0/agricola/compare/v1.3.1...v1.3.2
 
 ### Fixed
 
@@ -56,7 +71,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.3.1] - 2026-09-10
 
-[v1.3.1]: https://github.com/frankp-0/agricola/compare/v1.3.0...v1.3.1>
+[v1.3.1]: https://github.com/frankp-0/agricola/compare/v1.3.0...v1.3.1
 
 ### Fixed
 
@@ -64,7 +79,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.3.0] - 2026-09-10
 
-[v1.3.0]: https://github.com/frankp-0/agricola/compare/v1.2.0...v1.3.0>
+[v1.3.0]: https://github.com/frankp-0/agricola/compare/v1.2.0...v1.3.0
 
 ### Added
 
@@ -72,7 +87,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.2.0] - 2026-09-09
 
-[v1.2.0]: https://github.com/frankp-0/agricola/compare/v1.1.0...v1.2.0>
+[v1.2.0]: https://github.com/frankp-0/agricola/compare/v1.1.0...v1.2.0
 
 ### Added
 
@@ -86,7 +101,7 @@ Notable changes to agricola (starting with v1.0.0) will be documented here.
 
 ## [v1.1.0] - 2026-09-08
 
-[v1.1.0]: https://github.com/frankp-0/agricola/compare/v1.0.0...v1.1.0>
+[v1.1.0]: https://github.com/frankp-0/agricola/compare/v1.0.0...v1.1.0
 
 ### Added
 
