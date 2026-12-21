@@ -2,6 +2,20 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.7.1] - 2026-12-21
+
+[v1.7.1]: https://github.com/frankp-0/agricola/compare/v1.7.0...v1.7.1
+
+### Fixed
+
+- Step 1 level 1 for binary traits treated missing phenotypes as mean-imputed
+  (fractional) outcomes in the covariate model, the logistic ridge fits and the
+  cross-validation criterion. Samples with a missing phenotype are now excluded
+  from these fits, as in regenie. Re-running step 1 is recommended for binary
+  traits with missing phenotypes.
+- Documentation for `--partition-phenotypes`, `--verbose`, the
+  `LOG10P_HET_VS_HOM` column, and the `step2` Python API arguments
+
 ## [v1.7.0] - 2026-12-21
 
 [v1.7.0]: https://github.com/frankp-0/agricola/compare/v1.6.0...v1.7.0
