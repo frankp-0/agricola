@@ -311,3 +311,45 @@ def test_bt_cv_loglik_selects_best_fit_for_rare_trait():
     offset = jnp.full(N, -3.0)
     eta = jnp.stack([jnp.zeros(N), jnp.full(N, -1.0)], axis=1)
     assert np.argmax(_bt_cv_loglik(Y, eta, offset)) == 0
+
+
+@pytest.mark.parametrize("memory_mode", ["standard", "low", "lowest"])
+@pytest.mark.parametrize("loocv", [False, True])
+def test_level1_bt_missing_phenotypes_match_complete_case_fit(tmp_path, loocv, memory_mode):
+    """Samples with a missing binary phenotype must not influence the level 1 fit.
+
+    Fitting with NaNs for some samples should give the same predictions for the
+    observed samples as fitting on the observed samples alone.
+    """
+    level0_files, Y, X, phenos, train, test, h2 = valid_inputs_1()
+    Y = jnp.round(expit(Y))
+    missing = np.array([2, 9, 15])
+    observed = np.setdiff1d(np.arange(Y.shape[0]), missing)
+    Y_missing = Y.at[missing, :].set(jnp.nan)
+
+    # Level 0 predictions for the observed samples only
+    level0_subset = {}
+    for pheno, files in level0_files.items():
+        level0_subset[pheno] = {}
+        for chrom, path in files.items():
+            subset_path = tmp_path / f"{pheno}_{chrom}.npy"
+            np.save(subset_path, np.load(path)[observed])
+            level0_subset[pheno][chrom] = str(subset_path)
+
+    result = level1(level0_files, Y_missing, X, phenos, train, test, h2, "bt", loocv, memory_mode)
+    expected = level1(
+        level0_subset,
+        Y[observed],
+        X[observed],
+        phenos,
+        train[observed],
+        test[observed],
+        h2,
+        "bt",
+        loocv,
+        memory_mode,
+    )
+    for chrom in ["20", "21", "22", "all"]:
+        np.testing.assert_allclose(
+            result[chrom].to_numpy()[observed], expected[chrom].to_numpy(), rtol=1e-4, atol=1e-5
+        )

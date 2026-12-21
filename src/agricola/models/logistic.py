@@ -148,14 +148,19 @@ def logistic_ridge_loo(
     y: Array,
     offset: Array,
     alpha: float | Array,
+    mask: Array,
     max_iter: int = 50,
     tol: float = 1e-6,
 ) -> Array:
-    """Fit logistic ridge regression and return leave-one-out coefficients."""
-    beta = logistic_ridge(X, y, offset, jnp.ones(X.shape[0]), alpha, max_iter, tol)
+    """Fit logistic ridge regression and return leave-one-out coefficients.
+
+    Samples with ``mask == 0`` are excluded from the fit. Their leave-one-out
+    coefficients equal the full-data coefficients, since they are already left out.
+    """
+    beta = logistic_ridge(X, y, offset, mask, alpha, max_iter, tol)
     eta = X @ beta + offset
     mu = expit(eta)
-    weights = mu * (1 - mu)
+    weights = mu * (1 - mu) * mask
     weighted_x = X * weights[:, None]
     h_inv = jax.scipy.linalg.inv(X.T @ weighted_x + alpha * jnp.eye(X.shape[1]))
 
@@ -163,7 +168,7 @@ def logistic_ridge_loo(
         return (x @ h_inv) @ x.T
 
     gamma = weights * jax.vmap(quad_form_h_inv, in_axes=0)(X)
-    return beta[:, None] - ((h_inv @ X.T) * (y - mu) / (1 - gamma))
+    return beta[:, None] - ((h_inv @ X.T) * ((y - mu) * mask) / (1 - gamma))
 
 
 def logistic_ridge_loo_lowmem(
@@ -171,11 +176,12 @@ def logistic_ridge_loo_lowmem(
     y: Array,
     offset: Array,
     alphas: Array,
+    mask: Array,
     max_iter: int = 50,
     tol: float = 1e-6,
 ) -> Array:
     """Fit leave-one-out logistic ridge regression for many alphas with low memory."""
-    betas = [logistic_ridge_loo(X, y, offset, alpha, max_iter, tol) for alpha in alphas]
+    betas = [logistic_ridge_loo(X, y, offset, alpha, mask, max_iter, tol) for alpha in alphas]
     return jnp.stack(betas, axis=0)
 
 

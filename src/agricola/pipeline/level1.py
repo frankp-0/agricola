@@ -50,23 +50,28 @@ _fit_logistic_ridge = jax.vmap(
     in_axes=(None, None, None, None, 0),
 )
 _fit_logistic_ridge_loo = jax.jit(
-    jax.vmap(jax.jit(logistic_ridge_loo), in_axes=(None, None, None, 0)),
+    jax.vmap(jax.jit(logistic_ridge_loo), in_axes=(None, None, None, 0, None)),
 )
 
 
-def _bt_cv_loglik(Y: Array, eta: Array, offset: Array) -> NDArray:
+def _bt_cv_loglik(Y: Array, eta: Array, offset: Array, observed: Array | None = None) -> NDArray:
     """Bernoulli log-likelihood of out-of-fold predictions for each penalty
 
     Args:
         Y: A (N,) array of binary phenotypes
         eta: An (N, A) array of out-of-fold linear predictions, one column per penalty
         offset: A (N,) array of offsets from the covariate model
+        observed: An optional (N,) mask of samples with an observed phenotype. Samples
+            with a missing phenotype do not contribute to the log-likelihood.
 
     Returns:
         An (A,) numpy array with the log-likelihood for each penalty
     """
     logit = eta + offset[:, None]
-    return np.sum(Y[:, None] * logit - softplus(logit), axis=0)
+    loglik_i = Y[:, None] * logit - softplus(logit)
+    if observed is not None:
+        loglik_i = loglik_i * observed[:, None]
+    return np.sum(loglik_i, axis=0)
 
 
 def _ridge_cv_qt(
@@ -132,6 +137,7 @@ def _ridge_cv_bt(
     train_mask: Array,
     test_mask: Array,
     offset: Array,
+    observed: Array,
     h2_prior: Array,
     n_blocks: list[int],
     memory_mode: str = "standard",
@@ -144,12 +150,18 @@ def _ridge_cv_bt(
         train_mask: A (N, K) jax array indicating training set status for each set k in 1, ..., K
         test_mask: A (N, K) jax array indicating test set status for each set k in 1, ..., K
         offset: A (N,) jax array of offsets from covariate model
+        observed: A (N,) mask of samples with an observed phenotype. Samples with a
+            missing phenotype are excluded from fitting and from the CV criterion, but
+            still receive predictions.
         h2_prior: A 1D jax array of prior values for snp heritability
         n_blocks: A list with number of blocks for each chromosome
 
     Returns:
         eta_loco: An (N, C) numpy array of LOCO level 1 predictions (linear predictor)
     """
+    ## Exclude samples with a missing phenotype from fitting
+    train_mask = train_mask * observed[:, None]
+
     ## Assign dimensions
     _, B = Z.shape
     C = len(n_blocks)
@@ -177,7 +189,7 @@ def _ridge_cv_bt(
 
     ## Get best CV alpha
     eta_all = np.sum(eta, axis=2)
-    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset))
+    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed))
     eta_loco = eta_all[:, idx_best][:, None] - eta[:, idx_best, :]
 
     return eta_loco, eta_all[:, idx_best]
@@ -187,6 +199,7 @@ def _ridge_loocv_bt(
     Z: Array,
     Y: Array,
     offset: Array,
+    observed: Array,
     h2_prior: Array,
     n_blocks: list[int],
     memory_mode: str = "standard",
@@ -197,6 +210,9 @@ def _ridge_loocv_bt(
         Z: A (N, N_blocks) jax array of level 0 predictions
         Y: A (N,) jax array of phenotypes
         offset: A (N,) jax array of offsets from covariate model
+        observed: A (N,) mask of samples with an observed phenotype. Samples with a
+            missing phenotype are excluded from fitting and from the CV criterion, but
+            still receive predictions.
         h2_prior: A 1D jax array of prior values for snp heritability
         n_blocks: A list with number of blocks for each chromosome
 
@@ -211,9 +227,9 @@ def _ridge_loocv_bt(
     alphas = B * (1 - h2_prior) / h2_prior
 
     beta = (
-        logistic_ridge_loo_lowmem(Z, Y, offset, alphas)
+        logistic_ridge_loo_lowmem(Z, Y, offset, alphas, observed)
         if memory_mode != "standard"
-        else _fit_logistic_ridge_loo(Z, Y, offset, alphas)
+        else _fit_logistic_ridge_loo(Z, Y, offset, alphas, observed)
     )  # ABN
     beta = jnp.moveaxis(beta, (0, 1, 2), (0, 2, 1))  # ANB
     beta_mask = np.zeros(shape=(B, C), dtype=Z.dtype)
@@ -226,7 +242,7 @@ def _ridge_loocv_bt(
     eta = jnp.moveaxis(eta, (0, 1, 2), (1, 0, 2))
 
     eta_all = np.sum(eta, axis=2)
-    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset))
+    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed))
     eta_loco = eta_all[:, idx_best][:, None] - eta[:, idx_best, :]
 
     return eta_loco, eta_all[:, idx_best]
@@ -269,6 +285,9 @@ def level1(
         A dict where keys are chromosomes and values are (N, P) pandas DataFrames
             of level 1 predictions
     """
+    ## Record missing phenotypes before validation mean-imputes them
+    observed_all = (~jnp.isnan(jnp.asarray(Y, dtype=float))).astype(float)
+
     ## Validate inputs
     Y, X, train_mask, test_mask, h2_prior, trait = validate_level1_inputs(
         Y, X, phenotypes, train_mask, test_mask, h2_prior, trait_type
@@ -293,7 +312,8 @@ def level1(
             Z = jnp.concatenate(Zs, axis=1)
 
             if trait == TraitType.BT:
-                beta_covar = logistic_ridge(X, Y[:, p], jnp.zeros(N), jnp.ones(N), 0, max_iter=50)
+                observed = observed_all[:, p]
+                beta_covar = logistic_ridge(X, Y[:, p], jnp.zeros(N), observed, 0, max_iter=50)
                 offset = X @ beta_covar
 
                 if not loocv:
@@ -303,13 +323,14 @@ def level1(
                         train_mask,
                         test_mask,
                         offset,
+                        observed,
                         h2_prior,
                         n_blocks,
                         memory_mode,
                     )
                 else:
                     loco_p, all_p = _ridge_loocv_bt(
-                        Z, Y[:, p], offset, h2_prior, n_blocks, memory_mode
+                        Z, Y[:, p], offset, observed, h2_prior, n_blocks, memory_mode
                     )
 
             else:
