@@ -56,7 +56,7 @@ def load_samples(plinks: list[str], samples_file: str | None) -> tuple[list[str]
     samples_psam = df_psam["IID"].astype(str).to_list()
     if samples_file is not None:
         with Path(samples_file).open() as file:
-            samples_keep = [line.strip() for line in file.readlines()]
+            samples_keep = {line.strip() for line in file}
         samples = [sample for sample in samples_psam if sample in samples_keep]
     else:
         samples = samples_psam

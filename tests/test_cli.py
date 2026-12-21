@@ -13,7 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from agricola.cli import app
-from agricola.cli.data import load_pheno_and_covars
+from agricola.cli.data import load_pheno_and_covars, load_samples
 from agricola.validation.inputs import _prepare_x
 
 runner = CliRunner()
@@ -201,3 +201,11 @@ def test_step2_binary_release_smoke(toy_data):
     assert parquet_files
     table = pq.read_table(parquet_files[0])
     assert table.num_rows > 0
+
+
+def test_load_samples_filters_in_psam_order(tmp_path):
+    samples_file = tmp_path / "keep.txt"
+    samples_file.write_text("Sample_5\nSample_2\nnot_in_psam\n")
+    samples, samples_psam = load_samples(["tests/data/chr20"], str(samples_file))
+    assert samples == ["Sample_2", "Sample_5"]
+    assert samples_psam[:2] == ["Sample_1", "Sample_2"]
