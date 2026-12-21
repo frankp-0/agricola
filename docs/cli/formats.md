@@ -91,6 +91,7 @@ output will be e.g.:
 
 ```
 outdir/
+├── _SUCCESS
 ├── trait0/
 │   ├── part-0_000000.parquet
 │   ├── part-0_000001.parquet
@@ -103,9 +104,14 @@ If `--no-partition-phenotype`, the above would be a flat directory:
 
 ```
 outdir/
+├── _SUCCESS
 ├── part-0_000000.parquet
 ├── part-0_000001.parquet
 ```
+
+The empty `_SUCCESS` file is written only when step 2 finishes. If it is missing,
+the run did not complete and the directory may hold partial results. Parquet readers
+such as pyarrow and pandas skip files whose names start with `_`.
 
 The parquet files have the following schema:
 

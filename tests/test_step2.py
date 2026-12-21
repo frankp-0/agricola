@@ -9,13 +9,14 @@ import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from jax.scipy.special import expit
 from lanctools import LancData
 
 from agricola import step2
 from agricola.pipeline.step2 import _log10p_cct, _prep_block
-from agricola.pipeline.writer import ParquetRotatingWriter
+from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
 from agricola.validation.inputs import validate_step2_inputs
 
 
@@ -441,3 +442,25 @@ def test_step2_sample_count_mismatch_error(toy_data):
         validate_step2_inputs(
             toy_data, Y, X, phenotypes, step1_predictions, 1000, idx_sample, None, "score", "qt"
         )
+
+
+def _toy_table(n: int = 3) -> pa.Table:
+    return pa.table({"x": list(range(n)), "phenotype": ["trait0"] * n})
+
+
+def test_writer_marks_success_and_marker_is_ignored_by_readers(tmp_path):
+    outdir = tmp_path / "out"
+    with ParquetRotatingWriter(outdir, partition_phenotype=False) as writer:
+        writer.write(_toy_table())
+    assert (outdir / SUCCESS_MARKER).exists()
+    assert pq.read_table(outdir).num_rows == 3
+    assert len(pd.read_parquet(outdir)) == 3
+
+
+def test_writer_does_not_flush_or_mark_success_on_error(tmp_path):
+    outdir = tmp_path / "out"
+    with pytest.raises(RuntimeError), ParquetRotatingWriter(outdir) as writer:
+        writer.write(_toy_table())
+        raise RuntimeError("boom")
+    assert not (outdir / SUCCESS_MARKER).exists()
+    assert not list(outdir.rglob("*.parquet"))

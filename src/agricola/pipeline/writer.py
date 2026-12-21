@@ -9,6 +9,9 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.dataset as ds
 
+# Written on successful completion. Parquet readers skip files starting with "_".
+SUCCESS_MARKER = "_SUCCESS"
+
 
 class ParquetRotatingWriter:
     """Buffer PyArrow tables and write them as rotating Parquet fragments."""
@@ -32,7 +35,12 @@ class ParquetRotatingWriter:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
-        self.close()
+        if exc_type is None:
+            self.close()
+        else:
+            # Do not flush on error; the missing _SUCCESS marker flags the output as incomplete.
+            self.buffer.clear()
+            self.buffer_rows = 0
 
     def write(self, table: pa.Table) -> None:
         self.buffer.append(table)
@@ -62,4 +70,6 @@ class ParquetRotatingWriter:
         self.idx += 1
 
     def close(self) -> None:
+        """Flush remaining rows and write an empty _SUCCESS marker to the output directory."""
         self.flush()
+        (self.output_dir / SUCCESS_MARKER).touch()
