@@ -324,7 +324,7 @@ def step2(
     partition_phenotypes: bool = typer.Option(
         True,
         help=(
-            "Whether to partition output parquet files in step 2 by phenotype . "
+            "Whether to partition output parquet files in step 2 by phenotype. "
             "If True, output files are written to e.g. outdir/trait0/part-0_0.parquet "
             "With a large number of phenotypes, this can lead to very small .parquet "
             "files unless --max-rows is increased"

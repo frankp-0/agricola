@@ -22,7 +22,7 @@ These options are shared by the commands where applicable.
 | `--double-precision` | | optional | Whether to use double instead of single precision [default: `--no-double-precision`] |
 | `--backend` | TEXT | optional | Jax backend to use (e.g. --backend cpu or --backend cuda. Jax automatically detects the correct backend, but this can be specified to e.g. use cpu instead of cuda devices. |
 | `--log` | TEXT | optional | Optional log file |
-| `--verbose` | | optional | Whether to log debugging info [default: `--no-double-precision`] |
+| `--verbose` | | optional | Whether to log debugging info [default: `--no-verbose`] |
 
 !!! info
 
@@ -68,7 +68,7 @@ These are the non-global options for `step2`:
 | `--step1-prefix` | TEXT | optional | Step 1 predictions are read from prefix.pkl. If not provided, agricola does not condition on whole-genome regression |
 | `--variant-file` | TEXT | optional | File with variants to include, one per line |
 | `--chrom` | TEXT | optional | Specify a single chromosome for step 2 |
-| `--test-type` | TEXT | optional | Either "score" or "wald [default: score] |
+| `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |
 | `--adjust-lanc` | | optional | Either `--adjust-lanc` or `--no-adjust-lanc` [default: `--adjust-lanc`] |
 | `--p-het-threshold` | FLOAT | optional | Report the heterogeneous-versus-homogeneous test only when `P_HET` is at most this value. [default: `1.0`] |
 | `--impute` | | optional | Either `--impute` or `--no-impute`. This must be `--no-impute` for binary traits. [default: `--no-impute`] |
@@ -76,7 +76,7 @@ These are the non-global options for `step2`:
 | `--min-ac` | INTEGER | optional | Legacy minimum allele count for both G (ancestry-deconvoluted genotype) and H (genotype) [default: 50] |
 | `--min-ac-g` | INTEGER | optional | Minimum allele count for ancestry-deconvoluted genotypes |
 | `--min-ac-h` | INTEGER | optional | Minimum allele count for the total genotype |
-| `--partition_phenotypes` | | optional | Whether to partition output parquet files by phenotyp. If True, output files are written to e.g. outdir/trait0/part-0_0.parquet [default: --partition-phenotypes] |
+| `--partition-phenotypes` | | optional | Either `--partition-phenotypes` or `--no-partition-phenotypes`. Whether to partition output parquet files by phenotype. If partitioned, output files are written to e.g. `outdir/trait0/part-0_000000.parquet` [default: `--partition-phenotypes`] |
 | `--max-rows` | INTEGER | optional | Max number of rows/variants per phenotype to keep in memory before writing an output file. If unspecified, agricola will use 5000000 / len(phenotypes) |
 | `--debug-dump-path` | TEXT | optional | Developer option: write the selected statistics kernel inputs for the first variant block to this `.npz` file |
 
@@ -126,7 +126,7 @@ These are the non-global options for `all-steps`
 | `--overwrite` | | optional | If true, any existing folders and files in outdir will be deleted If False, `--outdir` must be empty [default: `--no-overwrite`] |
 | `--variant-file1` | TEXT | optional | File with variants to include for step 0/1, one per line |
 | `--variant-file2` | TEXT | optional | File with variants to include for step 2, one per line |
-| `--test-type` | TEXT | optional | Either "score" or "wald [default: score] |
+| `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |
 | `--adjust-lanc` | | optional | Either `--adjust-lanc` or `--no-adjust-lanc` [default: `--adjust-lanc`] |
 | `--p-het-threshold` | FLOAT | optional | Report the heterogeneous-versus-homogeneous test only when `P_HET` is at most this value. [default: `1.0`] |
 | `--impute` | | optional | Either `--impute` or `--no-impute`. This must be `--no-impute` for binary traits. [default: `--no-impute`] |
@@ -138,7 +138,7 @@ These are the non-global options for `all-steps`
 | `--seed` | INTEGER | optional | Random seed [default: 100] |
 | `--loocv` | | optional | Use leave-one-out cross-validation (only for rare binary traits) [default: no-loocv] |
 | `--memory-mode` | TEXT | optional | Ridge memory strategy for step 1: `standard` (broadcasted), `low` (sequential over alphas), or `lowest` (sequential over alphas and folds) [default: `standard`] |
-| `--partition_phenotypes` | | optional | Whether to partition output parquet files by phenotyp. If True, output files are written to e.g. outdir/trait0/part-0_0.parquet [default: --partition-phenotypes] |
+| `--partition-phenotypes` | | optional | Either `--partition-phenotypes` or `--no-partition-phenotypes`. Whether to partition output parquet files by phenotype. If partitioned, output files are written to e.g. `outdir/trait0/part-0_000000.parquet` [default: `--partition-phenotypes`] |
 | `--max-rows` | INTEGER | optional | Max number of rows/variants per phenotype to keep in memory before writing an output file. If unspecified, agricola will use 5000000 / len(phenotypes) |
 
 !!! info

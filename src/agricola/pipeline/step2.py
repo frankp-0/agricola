@@ -740,9 +740,13 @@ def step2(
             per-chromosome)
         Y: A (N, P) jax array of outcomes
         X: A (N, C) jax array of covariates
-        step1_predictions: An optional dict with LOCO linear predictions from step 1.
-            The values are (N, P) NumPy arrays
-        outdir: Outputs will be written to {output_prefix}_{phenotype}.parquet
+        step1_predictions: A dict with LOCO linear predictions from step 1, as returned
+            by `step1`. Keys are chromosomes (plus "all") and values are (N, P) pandas
+            DataFrames. Pass None to skip conditioning on whole-genome regression.
+        outdir: Directory for Parquet output. Results are written as
+            `outdir/{phenotype}/part-*.parquet` when `partition_phenotype` is True, or
+            as `outdir/part-*.parquet` with a `phenotype` column otherwise. An empty
+            `_SUCCESS` file is written when step 2 completes.
         phenotypes: A list of phenotype names
         trait_type: either "qt" or "bt"
         test_type: Either "score" or "wald"

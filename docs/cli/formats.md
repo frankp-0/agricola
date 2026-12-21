@@ -86,7 +86,7 @@ predictions for each sample and phenotype.
 ### Step 2 Results
 
 Summary statistics from step 2 of **agricola** are saved into an [Apache Parquet](https://parquet.apache.org/)
-file directory specified by `--outdir`. If `--partition-phenotype` is used, the
+file directory specified by `--outdir`. If `--partition-phenotypes` is used (the default), the
 output will be e.g.:
 
 ```
@@ -100,7 +100,7 @@ outdir/
 │   ├── part-0_000001.parquet
 ```
 
-If `--no-partition-phenotype`, the above would be a flat directory:
+With `--no-partition-phenotypes`, the above would be a flat directory:
 
 ```
 outdir/
@@ -131,6 +131,6 @@ The parquet files have the following schema:
 | LOG10P_HOM | double | P-value for $\beta=0$ under homogeneous model (all ancestry-specific effects equal) |
 | LOG10P_CCT | double | P-value for the Cauchy combination test between the heterogeneous and homogeneous models |
 | LOG10P_{anc} | double | P-value for test $\beta_{\text{anc}} = 0$ |
-| LOG10P_HET_VS_HOM | double | P-value for the test of whether the heterogeneous model fits the data better than the homogeneous model (output unless `--no-het-vs-hom-test`) |
+| LOG10P_HET_VS_HOM | double | P-value for the test of whether the heterogeneous model fits the data better than the homogeneous model (`NaN` where `P_HET` is above `--p-het-threshold`; with `--p-het-threshold 0` the test is skipped and the column is all `NaN`) |
 | LOG10P_LRT | double | Deprecated alias for `LOG10P_HET_VS_HOM`; retained for compatibility |
-| phenotype | string | phenotype name (only output if using `--no-partition-phenotype`) |
+| phenotype | string | phenotype name (only output if using `--no-partition-phenotypes`) |
