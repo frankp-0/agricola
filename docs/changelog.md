@@ -2,6 +2,22 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.7.0] - 2026-12-21
+
+[v1.7.0]: https://github.com/frankp-0/agricola/compare/v1.6.0...v1.7.0
+
+### Added
+
+- Step 2 writes an empty `_SUCCESS` file to the output directory on completion;
+  a failed run no longer flushes buffered results
+
+### Fixed
+
+- `--samples-file` filtering was quadratic in the number of samples
+- Clear errors for duplicate IIDs in psam/phenotype/covariate files, mismatched
+  numbers of plink and lanc files, and genotype sample counts that do not match
+  the phenotypes
+
 ## [v1.6.0] - 2026-12-21
 
 [v1.6.0]: https://github.com/frankp-0/agricola/compare/v1.5.0...v1.6.0
