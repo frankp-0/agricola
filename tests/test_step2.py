@@ -14,7 +14,7 @@ from jax.scipy.special import expit
 from lanctools import LancData
 
 from agricola import step2
-from agricola.pipeline.step2 import _prep_block
+from agricola.pipeline.step2 import _log10p_cct, _prep_block
 from agricola.pipeline.writer import ParquetRotatingWriter
 from agricola.validation.inputs import validate_step2_inputs
 
@@ -330,6 +330,47 @@ def test_prep_block_filters_on_minor_allele_count():
     # corresponding minor allele counts are 1 and 2.
     np.testing.assert_array_equal(allele_G_mask, [[[False], [False]]])
     np.testing.assert_array_equal(allele_H_mask, [[False]])
+
+
+def _naive_log10p_cct(log10p_het, log10p_hom):
+    """The direct float64 CCT formula, accurate for moderate p-values."""
+    T = 0.5 * np.tan(np.pi * (0.5 - 10**log10p_het)) + 0.5 * np.tan(np.pi * (0.5 - 10**log10p_hom))
+    return np.log10(0.5 - np.arctan(T) / np.pi)
+
+
+def test_cct_equal_p_values_return_that_p_value():
+    """CCT(p, p) == p exactly, including far below the float64 range."""
+    log10p = np.array([-0.01, -1.0, -5.0, -15.0, -16.0, -17.0, -30.0, -300.0, -400.0, -5000.0])
+    np.testing.assert_allclose(_log10p_cct(log10p, log10p), log10p, rtol=1e-12, atol=1e-12)
+
+
+def test_cct_matches_direct_formula_for_moderate_p_values():
+    rng = np.random.default_rng(0)
+    log10p_het = -rng.uniform(0, 10, size=(50, 3))
+    log10p_hom = -rng.uniform(0, 10, size=(50, 3))
+    np.testing.assert_allclose(
+        _log10p_cct(log10p_het, log10p_hom),
+        _naive_log10p_cct(log10p_het, log10p_hom),
+        rtol=1e-6,
+    )
+
+
+def test_cct_small_p_values_use_harmonic_asymptote():
+    """For tiny p, CCT(p1, p2) -> 1 / (0.5 / p1 + 0.5 / p2), with no -inf."""
+    log10p_het = np.array([-20.0, -300.0, -1000.0])
+    log10p_hom = np.array([-5.0, np.log10(0.5), -1000.0])
+    expected = -np.log10(0.5 * 10.0 ** -log10p_het[:2] + 0.5 * 10.0 ** -log10p_hom[:2])
+    result = _log10p_cct(log10p_het, log10p_hom)
+    np.testing.assert_allclose(result[:2], expected, rtol=1e-9)
+    assert result[2] == pytest.approx(-1000.0)
+    assert np.all(np.isfinite(result))
+
+
+def test_cct_propagates_nan_and_zero_p_values():
+    result = _log10p_cct(np.array([np.nan, -np.inf, -2.0]), np.array([-2.0, -2.0, np.nan]))
+    assert np.isnan(result[0])
+    assert result[1] == -np.inf
+    assert np.isnan(result[2])
 
 
 def test_step2_skips_diff_for_unconverged_binary_first_pass(tmp_path, toy_data, monkeypatch):

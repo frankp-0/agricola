@@ -181,6 +181,53 @@ def _selected_diff_args(
 ### Helpers
 ### ─────────────────────────────────────────────────────────────
 
+# Below this log10 p-value, tan(pi * (0.5 - p)) is replaced by its asymptote 1 / (pi * p).
+_CCT_SMALL_LOG10P = -15.0
+_LOG10_PI = np.log10(np.pi)
+
+
+def _log10p_cct(log10p_het: ArrayLike, log10p_hom: ArrayLike) -> np.ndarray:
+    """Equal-weight Cauchy combination test of two p-values, in log10 space.
+
+    Computes log10 of p = 1/2 - arctan(T)/pi, where T = sum_i 0.5 * tan(pi * (0.5 - p_i)),
+    without materializing tiny p-values. For p_i below 1e-15 the term
+    tan(pi * (0.5 - p_i)) is replaced by its asymptote 1 / (pi * p_i). All terms are
+    scaled by 10**-shift, where shift is the largest such -log10(p_i), so that
+    p-values below the float64 range do not overflow. For T > 0 the identity
+    1/2 - arctan(T)/pi = arctan(1/T)/pi avoids the cancellation in the direct form,
+    and for very large T, p = 1 / (pi * T).
+
+    Args:
+        log10p_het: Array of log10 p-values for the heterogeneous model
+        log10p_hom: Array of log10 p-values for the homogeneous model (same shape)
+
+    Returns:
+        Array of log10 combined p-values. NaN inputs propagate to NaN outputs.
+    """
+    log10p = np.stack(
+        [np.asarray(log10p_het, dtype=np.float64), np.asarray(log10p_hom, dtype=np.float64)]
+    )
+    small = log10p < _CCT_SMALL_LOG10P
+    shift = np.max(np.where(small, -log10p, 0.0), axis=0)
+
+    with np.errstate(divide="ignore", over="ignore", under="ignore", invalid="ignore"):
+        # tan(pi * (0.5 - p)) == 1 / tan(pi * p), which keeps full precision as p -> 0.
+        scaled_terms = np.where(
+            small,
+            10.0 ** (-log10p - shift) / np.pi,
+            10.0**-shift / np.tan(np.pi * 10.0**log10p),
+        )
+        scaled_T = 0.5 * np.sum(scaled_terms, axis=0)  # T = scaled_T * 10**shift
+        log10_T = shift + np.log10(scaled_T)
+        large_T = (scaled_T > 0) & (log10_T > -_CCT_SMALL_LOG10P)
+
+        T = np.where(large_T, 1.0, scaled_T * 10.0**shift)
+        p_moderate = np.where(T > 0, np.arctan(1.0 / T) / np.pi, 0.5 - np.arctan(T) / np.pi)
+        log10p_cct = np.where(large_T, -log10_T - _LOG10_PI, np.log10(p_moderate))
+
+    # A p-value of exactly zero dominates the combination.
+    return np.where(np.any(log10p == -np.inf, axis=0), -np.inf, log10p_cct)
+
 
 @jit
 def _prep_block(G, L, M, min_ac_g, min_ac_h):
@@ -463,13 +510,7 @@ def _step2_block(
         if np.isnan(np.asarray(test_converged)).all():
             test_converged = None
 
-    p_het = 10**log10p_het
-    p_hom = 10**log10p_hom
-
-    T_cct = 0.5 * np.tan(np.pi * (0.5 - p_het)) + 0.5 * np.tan(np.pi * (0.5 - p_hom))
-
-    p_cct = 0.5 - np.arctan(T_cct) / np.pi
-    log10p_cct = np.log10(p_cct)
+    log10p_cct = _log10p_cct(log10p_het, log10p_hom)
 
     ## Create array with results
     result_components = [
