@@ -54,6 +54,21 @@ _fit_logistic_ridge_loo = jax.jit(
 )
 
 
+def _bt_cv_loglik(Y: Array, eta: Array, offset: Array) -> NDArray:
+    """Bernoulli log-likelihood of out-of-fold predictions for each penalty
+
+    Args:
+        Y: A (N,) array of binary phenotypes
+        eta: An (N, A) array of out-of-fold linear predictions, one column per penalty
+        offset: A (N,) array of offsets from the covariate model
+
+    Returns:
+        An (A,) numpy array with the log-likelihood for each penalty
+    """
+    logit = eta + offset[:, None]
+    return np.sum(Y[:, None] * logit - softplus(logit), axis=0)
+
+
 def _ridge_cv_qt(
     Z: Array,
     Y: Array,
@@ -162,9 +177,7 @@ def _ridge_cv_bt(
 
     ## Get best CV alpha
     eta_all = np.sum(eta, axis=2)
-    l_i_alphas = Y[:, None] * (eta_all + offset[:, None]) - softplus(eta_all)
-    l_alphas = np.sum(l_i_alphas, axis=0)
-    idx_best = np.argmax(l_alphas)
+    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset))
     eta_loco = eta_all[:, idx_best][:, None] - eta[:, idx_best, :]
 
     return eta_loco, eta_all[:, idx_best]
@@ -213,9 +226,7 @@ def _ridge_loocv_bt(
     eta = jnp.moveaxis(eta, (0, 1, 2), (1, 0, 2))
 
     eta_all = np.sum(eta, axis=2)
-    l_i_alphas = Y[:, None] * (eta_all + offset[:, None]) - softplus(eta_all)
-    l_alphas = np.sum(l_i_alphas, axis=0)
-    idx_best = np.argmax(l_alphas)
+    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset))
     eta_loco = eta_all[:, idx_best][:, None] - eta[:, idx_best, :]
 
     return eta_loco, eta_all[:, idx_best]

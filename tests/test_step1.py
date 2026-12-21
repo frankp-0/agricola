@@ -12,7 +12,7 @@ from jax.scipy.special import expit
 
 from agricola.io.genotypes import PgenData
 from agricola.pipeline.level0 import level0
-from agricola.pipeline.level1 import level1
+from agricola.pipeline.level1 import _bt_cv_loglik, level1
 
 
 @pytest.fixture
@@ -291,3 +291,23 @@ def test_level1_bt_valid_input():
             actual = result[chrom][pheno]
             expected = np.load("tests/data/level1/bt_loco_level1.npz")[f"{chrom}_{pheno}"]
             np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
+
+
+def test_bt_cv_loglik_matches_bernoulli_loglik_with_offset():
+    rng = np.random.default_rng(0)
+    Y = rng.integers(0, 2, size=200).astype(float)
+    eta = rng.normal(size=(200, 4))
+    offset = rng.normal(-2, 1, size=200)
+    mu = expit(eta + offset[:, None])
+    expected = np.sum(Y[:, None] * np.log(mu) + (1 - Y[:, None]) * np.log1p(-mu), axis=0)
+    np.testing.assert_allclose(_bt_cv_loglik(jnp.asarray(Y), eta, offset), expected, rtol=1e-6)
+
+
+def test_bt_cv_loglik_selects_best_fit_for_rare_trait():
+    """With a strongly negative offset, ignoring the offset in softplus favours
+    predictions that are too low."""
+    N = 1000
+    Y = jnp.zeros(N).at[:50].set(1.0)  # prevalence ~ expit(-3)
+    offset = jnp.full(N, -3.0)
+    eta = jnp.stack([jnp.zeros(N), jnp.full(N, -1.0)], axis=1)
+    assert np.argmax(_bt_cv_loglik(Y, eta, offset)) == 0
