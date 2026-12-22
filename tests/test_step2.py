@@ -476,3 +476,30 @@ def test_fixed_size_chunks_pad_last_chunk_and_report_real_entries():
 
 def test_fixed_size_chunks_of_nothing_is_empty():
     assert list(_fixed_size_chunks(np.array([], dtype=int), size=4)) == []
+
+
+@pytest.mark.parametrize(
+    ("invalid_call", "error"),
+    [
+        ("binary trait with impute", ValueError),
+        ("dataset that is not LancData", TypeError),
+    ],
+)
+def test_invalid_call_leaves_existing_results_untouched(tmp_path, toy_data, invalid_call, error):
+    # Regression: step2 used to delete the output folder (overwrite=True) before
+    # validating its inputs, so an invalid call wiped earlier results.
+    outdir = tmp_path / "result"
+    outdir.mkdir()
+    previous = outdir / "previous_results.parquet"
+    previous.write_text("earlier results")
+    Y, X, step1_predictions = valid_inputs()
+    phenotypes = [str(i) for i in range(3)]
+    if invalid_call == "binary trait with impute":
+        datasets, Y, kwargs = toy_data, jnp.round(expit(Y)), {"trait_type": "bt", "impute": True}
+    else:
+        datasets, kwargs = [object()], {"trait_type": "qt"}
+
+    with pytest.raises(error):
+        step2(datasets, Y, X, step1_predictions, outdir, phenotypes, overwrite=True, **kwargs)
+
+    assert previous.read_text() == "earlier results"

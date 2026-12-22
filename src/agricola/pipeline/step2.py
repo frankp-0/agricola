@@ -697,7 +697,48 @@ def step2(
     if min_ac_g < 0 or min_ac_h < 0:
         raise ValueError("min_ac_g and min_ac_h must be non-negative.")
 
-    ## Create writer
+    if impute:
+        M = jnp.ones(shape=jnp.asarray(Y).shape)
+    else:
+        M = (~jnp.isnan(jnp.asarray(Y))).astype(float)
+
+    Y, X, step1_predictions_np, idx_sample, test_type_enum, trait_type_enum = validate_step2_inputs(
+        datasets,
+        Y,
+        X,
+        phenotypes,
+        step1_predictions,
+        B,
+        idx_sample,
+        variants,
+        test_type,
+        trait_type,
+    )
+
+    ## Adjust phenotype for covariates to match step 1
+    if trait_type_enum == TraitType.QT:
+        Q, _ = jnp.linalg.qr(X, mode="reduced")
+        Y = stdize(Y - (Q @ (Q.T @ Y)))
+        if (M == 1).all():
+            impute = True
+    elif impute:
+        raise ValueError("impute must be False for binary traits")
+
+    config = Step2Config(
+        trait_type=trait_type_enum,
+        test_type=test_type_enum,
+        adjust_lanc=adjust_lanc,
+        impute=impute,
+        p_het_threshold=p_het_threshold,
+        min_ac_g=min_ac_g,
+        min_ac_h=min_ac_h,
+        block_size=B,
+        chrom=chrom,
+        variants=variants,
+    )
+
+    ## Create writer, only once the inputs are known to be valid, so an invalid call
+    ## never deletes or replaces existing results
     outdir_path = Path(outdir)
     if overwrite and outdir_path.exists():
         shutil.rmtree(outdir_path)
@@ -708,48 +749,6 @@ def step2(
         max_rows_total = 5000000
 
     with ParquetRotatingWriter(outdir_path, partition_phenotype, max_rows_total) as writer:
-        if impute:
-            M = jnp.ones(shape=jnp.asarray(Y).shape)
-        else:
-            M = (~jnp.isnan(jnp.asarray(Y))).astype(float)
-
-        Y, X, step1_predictions_np, idx_sample, test_type_enum, trait_type_enum = (
-            validate_step2_inputs(
-                datasets,
-                Y,
-                X,
-                phenotypes,
-                step1_predictions,
-                B,
-                idx_sample,
-                variants,
-                test_type,
-                trait_type,
-            )
-        )
-
-        ## Adjust phenotype for covariates to match step 1
-        if trait_type_enum == TraitType.QT:
-            Q, _ = jnp.linalg.qr(X, mode="reduced")
-            Y = stdize(Y - (Q @ (Q.T @ Y)))
-            if (M == 1).all():
-                impute = True
-        elif impute:
-            raise ValueError("impute must be False for binary traits")
-
-        config = Step2Config(
-            trait_type=trait_type_enum,
-            test_type=test_type_enum,
-            adjust_lanc=adjust_lanc,
-            impute=impute,
-            p_het_threshold=p_het_threshold,
-            min_ac_g=min_ac_g,
-            min_ac_h=min_ac_h,
-            block_size=B,
-            chrom=chrom,
-            variants=variants,
-        )
-
         time_total_start = time.perf_counter()
         for dataset in datasets:
             pgen_path = dataset.plink_prefix + ".pgen"
