@@ -15,7 +15,8 @@ from jax.scipy.special import expit
 from lanctools import LancData
 
 from agricola import step2
-from agricola.pipeline.step2 import _fixed_size_chunks, _log10p_cct, _prep_block
+from agricola.pipeline.step2.block import _log10p_cct, _prep_block
+from agricola.pipeline.step2.het_vs_hom import _fixed_size_chunks
 from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
 from agricola.validation.inputs import validate_step2_inputs
 
@@ -376,7 +377,8 @@ def test_cct_propagates_nan_and_zero_p_values():
 
 def test_step2_skips_diff_for_unconverged_binary_first_pass(tmp_path, toy_data, monkeypatch):
     """Check that failed first-pass binary fits do not run difference tests."""
-    step2_module = import_module("agricola.pipeline.step2")
+    # The kernels are looked up in the block module, so they are patched there
+    step2_module = import_module("agricola.pipeline.step2.block")
     original_no_diff = step2_module.bt_score_lanc_no_diff
 
     def unconverged_first_pass(*args):
