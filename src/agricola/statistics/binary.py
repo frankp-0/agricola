@@ -198,7 +198,8 @@ def _bt_score_nolanc(
             G_mask,
             H_mask,
         )
-        return (*result, jnp.asarray(jnp.nan))
+        # The offset-only null needs no iterative fit, so there is nothing to fail to converge
+        return (*result, jnp.asarray(True))
     H_design = H[:, None]
     H_mask = jnp.atleast_1d(H_mask)
     beta_hom_null, converged_hom = logistic_with_convergence(

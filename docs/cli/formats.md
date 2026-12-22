@@ -133,4 +133,5 @@ The parquet files have the following schema:
 | LOG10P_{anc} | double | P-value for test $\beta_{\text{anc}} = 0$ |
 | LOG10P_HET_VS_HOM | double | P-value for the test of whether the heterogeneous model fits the data better than the homogeneous model (`NaN` where `P_HET` is above `--p-het-threshold`; with `--p-het-threshold 0` the test is skipped and the column is all `NaN`) |
 | LOG10P_LRT | double | Deprecated alias for `LOG10P_HET_VS_HOM`; retained for compatibility |
+| CONVERGED | bool | Binary traits only. Whether every iterative logistic fit used for this row converged (a fit that was not needed counts as converged). Treat rows with `False` with caution |
 | phenotype | string | phenotype name (only output if using `--no-partition-phenotypes`) |

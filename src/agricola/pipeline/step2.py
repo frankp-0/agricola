@@ -451,11 +451,8 @@ def _step2_block(
             selected &= np.asarray(test_converged, dtype=bool)
         log10p_het_vs_hom = np.full((B, P), np.nan, dtype=log10p_het.dtype)
         if trait_type == TraitType.BT:
-            convergence = np.asarray(test_converged)
-            test_converged = (
-                np.full((B, P), np.nan, dtype=log10p_het.dtype)
-                if convergence.ndim == 0
-                else np.array(convergence, copy=True)
+            test_converged = np.array(
+                np.broadcast_to(np.asarray(test_converged, dtype=bool), (B, P)), copy=True
             )
         diff_func = (
             _QT_FUNCTIONS[(TestType.SCORE, adjust_lanc, impute)]
@@ -498,7 +495,9 @@ def _step2_block(
                 diff_chisq, diff_df
             ) / np.log(10)
             if trait_type == TraitType.BT:
-                test_converged[variant_idx, phenotype_idx] = np.asarray(diff_result[8]).reshape(-1)
+                test_converged[variant_idx, phenotype_idx] = np.asarray(
+                    diff_result[8], dtype=bool
+                ).reshape(-1)
     if p_het_threshold < 1 and not selective_score_diff:
         selected = (
             jnp.zeros((B, P), dtype=bool)
@@ -506,9 +505,6 @@ def _step2_block(
             else log10p_het <= np.log10(p_het_threshold)
         )
         log10p_het_vs_hom = jnp.where(selected, log10p_het_vs_hom, jnp.nan)
-    if test_converged is not None and np.issubdtype(np.asarray(test_converged).dtype, np.number):
-        if np.isnan(np.asarray(test_converged)).all():
-            test_converged = None
 
     log10p_cct = _log10p_cct(log10p_het, log10p_hom)
 

@@ -140,5 +140,34 @@ def test_step2_matches_golden_output(config, tmp_path):
         )
 
 
+def test_converged_is_boolean_when_blocks_differ_in_selection(tmp_path):
+    """Regression: CONVERGED must have one type across blocks.
+
+    With a binary score test without local-ancestry adjustment and a threshold below 1,
+    blocks with no variants selected for the het-vs-hom test used to drop CONVERGED while
+    other blocks wrote it as float, and the Parquet writer failed on the mixed schemas.
+    """
+    Y, X, step1_predictions = _inputs("bt")
+    outdir = tmp_path / "out"
+    step2(
+        _datasets(),
+        Y,
+        X,
+        step1_predictions,
+        outdir,
+        PHENOTYPES,
+        trait_type="bt",
+        test_type="score",
+        adjust_lanc=False,
+        p_het_threshold=0.02,
+        B=10,
+        partition_phenotype=False,
+    )
+    result = pd.read_parquet(outdir)
+    # Some variants were selected for the het-vs-hom test and some were not
+    assert 0 < result["LOG10P_HET_VS_HOM"].notna().sum() < len(result)
+    assert result["CONVERGED"].dtype == bool
+
+
 if __name__ == "__main__":
     regenerate()
