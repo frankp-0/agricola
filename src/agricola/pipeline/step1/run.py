@@ -15,8 +15,8 @@ from pathlib import Path
 from jaxtyping import ArrayLike
 from pandas import DataFrame
 
-from ..io.genotypes import PgenData
-from ..types import TraitType
+from ...io.genotypes import PgenData
+from ...types import TraitType
 from .level0 import level0
 from .level1 import level1
 

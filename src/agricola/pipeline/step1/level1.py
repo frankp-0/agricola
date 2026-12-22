@@ -22,18 +22,18 @@ from jaxtyping import Array, ArrayLike
 from numpy.typing import NDArray
 from pandas import DataFrame, Index
 
-from ..models.logistic import (
+from ...models.logistic import (
     logistic_ridge,
     logistic_ridge_loo,
     logistic_ridge_loo_lowmem,
     logistic_ridge_lowmem,
     logistic_ridge_lowmem_folds,
 )
-from ..models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
-from ..numerical.linear_algebra import stdize
-from ..types import TraitType
-from ..validation.inputs import validate_level1_inputs
-from .progress import ProgressReporter
+from ...models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
+from ...numerical.linear_algebra import stdize
+from ...types import TraitType
+from ...validation.inputs import validate_level1_inputs
+from ..progress import ProgressReporter
 
 logger = logging.getLogger(__name__)
 

@@ -22,12 +22,12 @@ import numpy as np
 from jaxtyping import Array, ArrayLike
 from numpy.typing import NDArray
 
-from ..io.genotypes import PgenData
-from ..io.variants import get_variant_indices, group_variant_indices_by_chromosome
-from ..models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
-from ..numerical.linear_algebra import stdize
-from ..validation.inputs import validate_level0_inputs
-from .progress import ProgressReporter
+from ...io.genotypes import PgenData
+from ...io.variants import get_variant_indices, group_variant_indices_by_chromosome
+from ...models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
+from ...numerical.linear_algebra import stdize
+from ...validation.inputs import validate_level0_inputs
+from ..progress import ProgressReporter
 
 logger = logging.getLogger(__name__)
 

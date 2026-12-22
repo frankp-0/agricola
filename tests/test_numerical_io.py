@@ -10,7 +10,7 @@ from lanctools import LancData
 
 from agricola.io.genotypes import get_geno_lanc_deconv
 from agricola.numerical.linear_algebra import assert_covar_full_rank, stdize
-from agricola.pipeline.cross_validation import get_cv_mask
+from agricola.pipeline.step1.cross_validation import get_cv_mask
 
 
 def test_stdize_basic():

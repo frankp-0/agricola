@@ -11,8 +11,8 @@ import pytest
 from jax.scipy.special import expit
 
 from agricola.io.genotypes import PgenData
-from agricola.pipeline.level0 import level0
-from agricola.pipeline.level1 import _bt_cv_loglik, level1
+from agricola.pipeline.step1.level0 import level0
+from agricola.pipeline.step1.level1 import _bt_cv_loglik, level1
 
 
 @pytest.fixture

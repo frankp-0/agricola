@@ -158,8 +158,8 @@ def step1(
     import jax.numpy as jnp
     import numpy as np
 
-    from ..pipeline.cross_validation import get_cv_mask
     from ..pipeline.step1 import step1
+    from ..pipeline.step1.cross_validation import get_cv_mask
 
     ## Load data
     datasets, plinks = load_pgen_data(plink, plink_list)
@@ -602,8 +602,8 @@ def all_steps(
     import jax.numpy as jnp
     import numpy as np
 
-    from ..pipeline.cross_validation import get_cv_mask
     from ..pipeline.step1 import step1
+    from ..pipeline.step1.cross_validation import get_cv_mask
     from ..pipeline.step2 import step2
 
     ## Catch bad impute early
