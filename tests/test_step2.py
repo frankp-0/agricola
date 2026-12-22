@@ -15,7 +15,7 @@ from jax.scipy.special import expit
 from lanctools import LancData
 
 from agricola import step2
-from agricola.pipeline.step2 import _log10p_cct, _prep_block
+from agricola.pipeline.step2 import _fixed_size_chunks, _log10p_cct, _prep_block
 from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
 from agricola.validation.inputs import validate_step2_inputs
 
@@ -464,3 +464,15 @@ def test_writer_does_not_flush_or_mark_success_on_error(tmp_path):
         raise RuntimeError("boom")
     assert not (outdir / SUCCESS_MARKER).exists()
     assert not list(outdir.rglob("*.parquet"))
+
+
+def test_fixed_size_chunks_pad_last_chunk_and_report_real_entries():
+    chunks = list(_fixed_size_chunks(np.array([3, 5, 8, 9, 12]), size=2))
+
+    assert [n_real for _, n_real in chunks] == [2, 2, 1]
+    np.testing.assert_array_equal(chunks[0][0], [3, 5])
+    np.testing.assert_array_equal(chunks[2][0], [12, 12])  # padded by repeating
+
+
+def test_fixed_size_chunks_of_nothing_is_empty():
+    assert list(_fixed_size_chunks(np.array([], dtype=int), size=4)) == []

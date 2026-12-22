@@ -95,6 +95,30 @@ _BT_FUNCTIONS = {
 }
 
 
+# The binary score test computes het-vs-hom only for variants selected by
+# --p-het-threshold. They are processed in chunks of this fixed size so the kernel
+# compiles once, however many variants are selected.
+_SELECTED_CHUNK_SIZE = 16
+
+
+def _fixed_size_chunks(idx: np.ndarray, size: int):
+    """Split indices into chunks of exactly `size`.
+
+    The last chunk is padded by repeating its last index; callers keep only the first
+    `n_real` results of each chunk.
+
+    Args:
+        idx: Indices to split, (n,).
+        size: Chunk size.
+
+    Yields:
+        (chunk, n_real): the padded chunk, (size,), and how many of its entries are real.
+    """
+    for start in range(0, len(idx), size):
+        real = idx[start : start + size]
+        yield np.pad(real, (0, size - len(real)), mode="edge"), len(real)
+
+
 def _selected_diff_args(
     G: Array,
     L: Array,
@@ -355,31 +379,31 @@ def _step2_block(
         )
         diff_func = _BT_FUNCTIONS[(TestType.SCORE, adjust_lanc)]
         for phenotype_idx in range(P):
-            variant_idx = np.flatnonzero(selected[:, phenotype_idx])
-            if not len(variant_idx):
-                continue
-            diff_args = _selected_diff_args(
-                G,
-                L,
-                Y,
-                Q,
-                extra_args["offset"],
-                M,
-                allele_G_mask,
-                allele_H_mask,
-                variant_idx,
-                phenotype_idx,
-                adjust_lanc,
-            )
-            diff_result = diff_func(*diff_args)
-            diff_chisq = np.asarray(diff_result.chisq_diff).reshape(-1)
-            diff_df = np.asarray(diff_result.df_diff).reshape(-1)
-            log10p_het_vs_hom[variant_idx, phenotype_idx] = chi2.logsf(
-                diff_chisq, diff_df
-            ) / np.log(10)
-            test_converged[variant_idx, phenotype_idx] = np.asarray(
-                diff_result.converged, dtype=bool
-            ).reshape(-1)
+            selected_idx = np.flatnonzero(selected[:, phenotype_idx])
+            for chunk, n_real in _fixed_size_chunks(selected_idx, _SELECTED_CHUNK_SIZE):
+                diff_args = _selected_diff_args(
+                    G,
+                    L,
+                    Y,
+                    Q,
+                    extra_args["offset"],
+                    M,
+                    allele_G_mask,
+                    allele_H_mask,
+                    chunk,
+                    phenotype_idx,
+                    adjust_lanc,
+                )
+                diff_result = diff_func(*diff_args)
+                variant_idx = chunk[:n_real]
+                diff_chisq = np.asarray(diff_result.chisq_diff).reshape(-1)[:n_real]
+                diff_df = np.asarray(diff_result.df_diff).reshape(-1)[:n_real]
+                log10p_het_vs_hom[variant_idx, phenotype_idx] = chi2.logsf(
+                    diff_chisq, diff_df
+                ) / np.log(10)
+                test_converged[variant_idx, phenotype_idx] = np.asarray(
+                    diff_result.converged, dtype=bool
+                ).reshape(-1)[:n_real]
     if p_het_threshold < 1 and not selective_score_diff:
         selected = (
             jnp.zeros((B, P), dtype=bool)
