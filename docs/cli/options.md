@@ -100,9 +100,10 @@ These are the non-global options for `step2`:
 !!! info
 
     Set `p-het-threshold=0` to never report the heterogeneity-versus-homogeneity
-    test. Otherwise, it is recommended to either use `p-het-threshold=1.0`
-    (always perform the test) or a strict threshold (e.g. `5e-8`). Intermediate
-    values will be extremely computationally expensive.
+    test, or `p-het-threshold=1.0` to always perform it. Values in between are
+    meant for strict thresholds such as genome-wide significance (e.g. `5e-8`).
+    With the binary score test, each selected variant needs an extra logistic
+    regression fit, so larger thresholds take longer.
 
 !!! warning
 
@@ -155,9 +156,10 @@ These are the non-global options for `all-steps`
 !!! info
 
     Set `p-het-threshold=0` to never report the heterogeneity-versus-homogeneity
-    test. Otherwise, it is recommended to either use `p-het-threshold=1.0`
-    (always perform the test) or a strict threshold (e.g. `5e-8`). Intermediate
-    values will be extremely computationally expensive.
+    test, or `p-het-threshold=1.0` to always perform it. Values in between are
+    meant for strict thresholds such as genome-wide significance (e.g. `5e-8`).
+    With the binary score test, each selected variant needs an extra logistic
+    regression fit, so larger thresholds take longer.
 
 !!! warning
 
