@@ -10,6 +10,10 @@ for every combination of trait type, test type,
 local-ancestry adjustment, impute mode and het-vs-hom threshold. They guard refactors:
 a change that alters any number here changes results and must be a deliberate fix.
 
+Step 2 runs in double precision here. In single precision, rounding differs between
+platforms (e.g. macOS on ARM vs Linux on x86) by more than these tests can tolerate,
+notably in the Wald het-vs-hom statistic for p-values near 1.
+
 The reference files record current behavior, not verified-correct values. To regenerate
 them deliberately (and say so in the commit), run from the repository root:
 
@@ -21,6 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
+import jax
 import numpy as np
 import pandas as pd
 import pytest
@@ -88,20 +93,21 @@ def _inputs(trait_type: str):
 def run_config(config: Config, outdir: Path) -> pd.DataFrame:
     """Run step 2 for one configuration and return its output in a canonical order."""
     Y, X, step1_predictions = _inputs(config.trait_type)
-    step2(
-        _datasets(),
-        Y,
-        X,
-        step1_predictions,
-        outdir,
-        PHENOTYPES,
-        trait_type=config.trait_type,
-        test_type=config.test_type,
-        adjust_lanc=config.adjust_lanc,
-        impute=config.impute,
-        partition_phenotype=False,
-        p_het_threshold=config.p_het_threshold,
-    )
+    with jax.enable_x64(True):
+        step2(
+            _datasets(),
+            Y,
+            X,
+            step1_predictions,
+            outdir,
+            PHENOTYPES,
+            trait_type=config.trait_type,
+            test_type=config.test_type,
+            adjust_lanc=config.adjust_lanc,
+            impute=config.impute,
+            partition_phenotype=False,
+            p_het_threshold=config.p_het_threshold,
+        )
     result = pd.read_parquet(outdir)
     return result.sort_values(KEY_COLUMNS).reset_index(drop=True)
 
