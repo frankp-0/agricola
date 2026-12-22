@@ -4,6 +4,8 @@
 
 """Input validation for steps 1 and 2."""
 
+from collections.abc import Sequence
+
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
@@ -15,7 +17,7 @@ from ..numerical.linear_algebra import assert_covar_full_rank, stdize
 from ..types import TestType, TraitType
 
 
-def _validate_datasets(datasets: list[PgenData], dataset_type: type) -> None:
+def _validate_datasets(datasets: Sequence[PgenData | LancData], dataset_type: type) -> None:
     if not isinstance(datasets, (list, tuple)):
         raise TypeError(f"datasets must be a list of {dataset_type.__name__}, got {type(datasets)}")
     for i, ds in enumerate(datasets):
@@ -103,7 +105,7 @@ def _validate_sample_count(idx_sample: Array | None, N_pgen: int, N: int) -> Non
 
 
 def validate_level0_inputs(
-    datasets: list[LancData],
+    datasets: list[PgenData],
     Y: ArrayLike,
     X: ArrayLike | None,
     train_mask: ArrayLike,

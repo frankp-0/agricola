@@ -108,7 +108,7 @@ class _BlockResults(NamedTuple):
     """Per-ancestry tests, (B, K, P)."""
     log10p_het_vs_hom: Array
     """Het-vs-hom test, NaN where not computed or not reported, (B, P)."""
-    converged: np.ndarray | None
+    converged: Array | np.ndarray | None
     """Binary traits: whether all logistic fits converged, (B, P). None for
     quantitative traits."""
 
@@ -374,5 +374,5 @@ def _dump_test_func_call(
         "impute": config.impute,
     }
     payload.update({key: np.asarray(value) for key, value in metadata.items()})
-    np.savez(path, **payload)
+    np.savez(path, allow_pickle=True, **payload)
     logger.info("Wrote debug dump of %s inputs to %s", payload["test_func_name"], path)

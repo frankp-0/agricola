@@ -54,7 +54,12 @@ _fit_logistic_ridge_loo = jax.jit(
 )
 
 
-def _bt_cv_loglik(Y: Array, eta: Array, offset: Array, observed: Array | None = None) -> NDArray:
+def _bt_cv_loglik(
+    Y: Array | NDArray,
+    eta: Array | NDArray,
+    offset: Array | NDArray,
+    observed: Array | NDArray | None = None,
+) -> NDArray:
     """Bernoulli log-likelihood of out-of-fold predictions for each penalty
 
     Args:
@@ -120,7 +125,9 @@ def _cv_chromosome_contributions(
     return jnp.sum(eta, axis=3)
 
 
-def _loco_predictions(eta: Array, eta_all: Array, idx_best: int) -> tuple[NDArray, NDArray]:
+def _loco_predictions(
+    eta: Array, eta_all: NDArray, idx_best: int | np.integer
+) -> tuple[Array | NDArray, NDArray]:
     """Leave-one-chromosome-out (LOCO) predictions for the chosen penalty.
 
     Args:
@@ -143,7 +150,7 @@ def _ridge_cv_qt(
     h2_prior: Array,
     n_blocks: list[int],
     memory_mode: str = "standard",
-) -> tuple[NDArray, NDArray]:
+) -> tuple[Array | NDArray, NDArray]:
     """Get level 1 LOCO predictions for a quantitative trait
 
     Args:
@@ -185,7 +192,7 @@ def _ridge_cv_bt(
     h2_prior: Array,
     n_blocks: list[int],
     memory_mode: str = "standard",
-) -> tuple[NDArray, NDArray]:
+) -> tuple[Array | NDArray, NDArray]:
     """Get level 1 LOCO predictions for a single binary trait
 
     Args:
@@ -230,7 +237,7 @@ def _ridge_loocv_bt(
     h2_prior: Array,
     n_blocks: list[int],
     memory_mode: str = "standard",
-) -> tuple[NDArray, NDArray]:
+) -> tuple[Array | NDArray, NDArray]:
     """Get level 1 LOCO LOOCV predictions for a single binary trait
 
     Args:
@@ -280,7 +287,7 @@ def level1(
     train_mask: ArrayLike,
     test_mask: ArrayLike,
     h2_prior: ArrayLike,
-    trait_type: str,
+    trait_type: str | TraitType,
     loocv: bool = False,
     memory_mode: str = "standard",
 ) -> dict[str, DataFrame]:

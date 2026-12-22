@@ -231,7 +231,7 @@ def test_level1_mask_shape_mismatch_error():
 def test_level1_single_mask_shape_error():
     level0_files, Y, X, phenos, _, _, h2 = valid_inputs_1()
     with pytest.raises(ValueError, match=r"test_mask.*must be 2D"):
-        level1(level0_files, Y, X, phenos, None, jnp.ones(10), h2, "qt")
+        level1(level0_files, Y, X, phenos, None, jnp.ones(10), h2, "qt")  # pyright: ignore
 
 
 def test_level1_h2_prior_dim_error():

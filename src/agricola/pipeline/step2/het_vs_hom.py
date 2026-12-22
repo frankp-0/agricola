@@ -123,6 +123,7 @@ def _selected_het_vs_hom(
         np.broadcast_to(np.asarray(results.converged, dtype=bool), (B, P)), copy=True
     )
     kernel = _BT_FUNCTIONS[(TestType.SCORE, config.adjust_lanc)]
+    assert null.offset is not None, "binary traits always have a null-model offset"
     for phenotype_idx in range(P):
         selected_idx = np.flatnonzero(selected[:, phenotype_idx])
         for chunk, n_real in _fixed_size_chunks(selected_idx, _SELECTED_CHUNK_SIZE):

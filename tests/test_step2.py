@@ -3,6 +3,7 @@
 # See LICENSE.txt file for full license text
 
 from importlib import import_module
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -196,7 +197,7 @@ def test_step2_enum_batch_and_variant_validation(tmp_path, toy_data):
             p_het_threshold=-0.1,
         )
     with pytest.raises(TypeError, match="variants must be a list of strings"):
-        step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "qt", variants=[1])
+        step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "qt", variants=[1])  # pyright: ignore
     with pytest.raises(ValueError, match="min_ac_g and min_ac_h must be non-negative"):
         step2(
             toy_data,
@@ -265,7 +266,7 @@ def test_step2_zero_p_het_threshold(tmp_path, toy_data):
     output_files = list(outdir.glob("*/*.parquet"))
     assert output_files
     result = pd.read_parquet(output_files[0])
-    assert result["LOG10P_HET_VS_HOM"].isna().all()
+    assert result["LOG10P_HET_VS_HOM"].isna().to_numpy().all()
 
 
 def test_step2_applies_independent_g_and_h_allele_thresholds(tmp_path, toy_data):
@@ -289,8 +290,8 @@ def test_step2_applies_independent_g_and_h_allele_thresholds(tmp_path, toy_data)
     assert output_files
     result = pd.read_parquet(output_files[0])
     assert not result.empty
-    assert result["BETA_HOM"].isna().all()
-    assert result["LOG10P_HOM"].isna().all()
+    assert result["BETA_HOM"].isna().to_numpy().all()
+    assert result["LOG10P_HOM"].isna().to_numpy().all()
 
 
 def test_step2_empty_blocks_use_string_phenotype_schema(tmp_path, toy_data, monkeypatch):
@@ -412,8 +413,8 @@ def test_step2_skips_diff_for_unconverged_binary_first_pass(tmp_path, toy_data, 
     output_files = list(outdir.glob("*/*.parquet"))
     assert output_files
     result = pd.read_parquet(output_files[0])
-    assert not result["CONVERGED"].any()
-    assert result["LOG10P_HET_VS_HOM"].isna().all()
+    assert not result["CONVERGED"].to_numpy().any()
+    assert result["LOG10P_HET_VS_HOM"].isna().to_numpy().all()
 
 
 def test_step2_valid_input_bt(tmp_path, toy_data):
@@ -496,6 +497,8 @@ def test_invalid_call_leaves_existing_results_untouched(tmp_path, toy_data, inva
     previous.write_text("earlier results")
     Y, X, step1_predictions = valid_inputs()
     phenotypes = [str(i) for i in range(3)]
+    datasets: list[Any]
+    kwargs: dict[str, Any]
     if invalid_call == "binary trait with impute":
         datasets, Y, kwargs = toy_data, jnp.round(expit(Y)), {"trait_type": "bt", "impute": True}
     else:
