@@ -74,6 +74,67 @@ def _bt_cv_loglik(Y: Array, eta: Array, offset: Array, observed: Array | None = 
     return np.sum(loglik_i, axis=0)
 
 
+def _ridge_penalties(h2_prior: Array, n_columns: int) -> Array:
+    """Ridge penalty for each prior SNP heritability, (A,), as in regenie.
+
+    Args:
+        h2_prior: Prior values for SNP heritability, (A,).
+        n_columns: Number of level 0 prediction columns (blocks).
+    """
+    return n_columns * (1 - h2_prior) / h2_prior
+
+
+def _chromosome_mask(n_blocks: list[int], n_columns: int, dtype) -> NDArray:
+    """Which chromosome each level 0 prediction column belongs to, (B, C).
+
+    Columns are ordered by chromosome: the first `n_blocks[0]` belong to the first
+    chromosome, and so on.
+    """
+    mask = np.zeros(shape=(n_columns, len(n_blocks)), dtype=dtype)
+    col0 = 0
+    for c, n_block in enumerate(n_blocks):
+        mask[np.arange(col0, col0 + n_block), c] = 1
+        col0 = col0 + n_block
+    return mask
+
+
+def _cv_chromosome_contributions(
+    Z: Array, beta: Array, chromosome_mask: NDArray, test_mask: Array
+) -> Array:
+    """Out-of-fold predictions split into each chromosome's contribution.
+
+    Args:
+        Z: Level 0 predictions, (N, B).
+        beta: Level 1 coefficients for each penalty and fold, (A, K, B).
+        chromosome_mask: From `_chromosome_mask`, (B, C).
+        test_mask: Which fold each sample is held out in, (N, K).
+
+    Returns:
+        Each sample's prediction from the fold it is held out in, split by chromosome,
+        (N, A, C).
+    """
+    eta = (
+        jnp.einsum("nb,akbc->nack", Z, beta[:, :, :, None] * chromosome_mask[None, None, :, :])
+        * test_mask[:, None, None, :]
+    )
+    return jnp.sum(eta, axis=3)
+
+
+def _loco_predictions(eta: Array, eta_all: Array, idx_best: int) -> tuple[NDArray, NDArray]:
+    """Leave-one-chromosome-out (LOCO) predictions for the chosen penalty.
+
+    Args:
+        eta: Each chromosome's contribution to the predictions, (N, A, C).
+        eta_all: The whole-genome predictions, eta summed over chromosomes, (N, A).
+        idx_best: Index of the penalty chosen by cross-validation.
+
+    Returns:
+        The LOCO predictions, (N, C): for each chromosome, the whole-genome prediction
+        minus that chromosome's contribution. And the whole-genome prediction, (N,).
+    """
+    return eta_all[:, idx_best][:, None] - eta[:, idx_best, :], eta_all[:, idx_best]
+
+
 def _ridge_cv_qt(
     Z: Array,
     Y: Array,
@@ -97,10 +158,7 @@ def _ridge_cv_qt(
         eta_loco: An (N, C) numpy array of LOCO level 1 predictions
     """
     _, B = Z.shape
-    C = len(n_blocks)
-
-    ## Calculate penalties based on prior heritability
-    alphas = B * (1 - h2_prior) / h2_prior
+    alphas = _ridge_penalties(h2_prior, B)
 
     if memory_mode == "lowest":
         fit_ridge = _fit_ridge_lowmem_folds
@@ -109,26 +167,12 @@ def _ridge_cv_qt(
     else:
         fit_ridge = _fit_ridge
     beta = fit_ridge(Z, Y[:, None], train_mask, alphas)[:, :, :, 0]  # AKB
-    beta_mask = np.zeros(shape=(B, C), dtype=Z.dtype)
-    col0 = 0
-    for c in range(C):
-        n_block = n_blocks[c]
-        beta_mask[np.arange(col0, col0 + n_block), c] = 1
-        col0 = col0 + n_block
+    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), test_mask)
 
-    eta = (
-        jnp.einsum("nb,akbc->nack", Z, beta[:, :, :, None] * beta_mask[None, None, :, :])
-        * test_mask[:, None, None, :]
-    )
-    eta = jnp.sum(eta, axis=3)
-
-    ## Get best CV alpha
+    ## Choose the penalty with the smallest cross-validation error
     eta_all = np.sum(eta, axis=2)
     cv_errors = np.sum((np.asarray(Y)[:, None] - eta_all) ** 2, axis=0)
-    idx_best = np.argmin(cv_errors)
-    eta_loco = eta_all[:, idx_best][:, None] - eta[:, idx_best, :]
-
-    return eta_loco, eta_all[:, idx_best]
+    return _loco_predictions(eta, eta_all, np.argmin(cv_errors))
 
 
 def _ridge_cv_bt(
@@ -162,12 +206,8 @@ def _ridge_cv_bt(
     ## Exclude samples with a missing phenotype from fitting
     train_mask = train_mask * observed[:, None]
 
-    ## Assign dimensions
     _, B = Z.shape
-    C = len(n_blocks)
-
-    ## Calculate penalties based on prior heritability
-    alphas = B * (1 - h2_prior) / h2_prior
+    alphas = _ridge_penalties(h2_prior, B)
 
     if memory_mode == "lowest":
         beta = logistic_ridge_lowmem_folds(Z, Y, offset, train_mask, alphas)
@@ -175,24 +215,11 @@ def _ridge_cv_bt(
         beta = logistic_ridge_lowmem(Z, Y, offset, train_mask, alphas)
     else:
         beta = _fit_logistic_ridge(Z, Y, offset, train_mask, alphas)  # AKB
-    beta_mask = np.zeros(shape=(B, C), dtype=Z.dtype)
-    col0 = 0
-    for c in range(C):
-        n_block = n_blocks[c]
-        beta_mask[np.arange(col0, col0 + n_block), c] = 1
-        col0 = col0 + n_block
-    eta = (
-        jnp.einsum("nb, akbc->nack", Z, beta[:, :, :, None] * beta_mask[None, None, :, :])
-        * test_mask[:, None, None, :]
-    )
-    eta = jnp.sum(eta, axis=3)
+    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), test_mask)
 
-    ## Get best CV alpha
+    ## Choose the penalty with the largest cross-validation log-likelihood
     eta_all = np.sum(eta, axis=2)
-    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed))
-    eta_loco = eta_all[:, idx_best][:, None] - eta[:, idx_best, :]
-
-    return eta_loco, eta_all[:, idx_best]
+    return _loco_predictions(eta, eta_all, np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed)))
 
 
 def _ridge_loocv_bt(
@@ -219,12 +246,8 @@ def _ridge_loocv_bt(
     Returns:
         An (N, C) numpy array of LOCO level 1 predictions (linear predictor)
     """
-    ## Assign dimensions
     _, B = Z.shape
-    C = len(n_blocks)
-
-    ## Calculate penalties based on prior heritability
-    alphas = B * (1 - h2_prior) / h2_prior
+    alphas = _ridge_penalties(h2_prior, B)
 
     beta = (
         logistic_ridge_loo_lowmem(Z, Y, offset, alphas, observed)
@@ -232,20 +255,16 @@ def _ridge_loocv_bt(
         else _fit_logistic_ridge_loo(Z, Y, offset, alphas, observed)
     )  # ABN
     beta = jnp.moveaxis(beta, (0, 1, 2), (0, 2, 1))  # ANB
-    beta_mask = np.zeros(shape=(B, C), dtype=Z.dtype)
-    col0 = 0
-    for c in range(C):
-        n_block = n_blocks[c]
-        beta_mask[np.arange(col0, col0 + n_block), c] = 1
-        col0 = col0 + n_block
-    eta = jnp.sum(Z[None, :, :, None] * beta[:, :, :, None] * beta_mask[None, None, :, :], axis=2)
+    # Each sample's own leave-one-out fit, split by chromosome: (A, N, C), then (N, A, C)
+    chromosome_mask = _chromosome_mask(n_blocks, B, Z.dtype)
+    eta = jnp.sum(
+        Z[None, :, :, None] * beta[:, :, :, None] * chromosome_mask[None, None, :, :], axis=2
+    )
     eta = jnp.moveaxis(eta, (0, 1, 2), (1, 0, 2))
 
+    ## Choose the penalty with the largest leave-one-out log-likelihood
     eta_all = np.sum(eta, axis=2)
-    idx_best = np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed))
-    eta_loco = eta_all[:, idx_best][:, None] - eta[:, idx_best, :]
-
-    return eta_loco, eta_all[:, idx_best]
+    return _loco_predictions(eta, eta_all, np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed)))
 
 
 ### ─────────────────────────────────────────────────────────────
