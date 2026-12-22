@@ -11,6 +11,7 @@ perform single variant association tests. The entry-point is the `step2` functio
 import logging
 import shutil
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -53,6 +54,40 @@ from .progress import ProgressReporter
 from .writer import ParquetRotatingWriter
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Step2Config:
+    """Settings for one step 2 run, fixed once the inputs are validated.
+
+    `step2` builds this from its arguments, after resolving defaults and validating
+    inputs, and passes it to the internal functions instead of separate arguments.
+
+    Attributes:
+        trait_type: Quantitative (qt) or binary (bt) traits.
+        test_type: Score or Wald tests.
+        adjust_lanc: Whether tests adjust for local ancestry.
+        impute: Whether missing phenotypes are mean-imputed (quantitative traits only).
+            Set automatically when no phenotype values are missing.
+        p_het_threshold: Report the het-vs-hom test only where P_HET is at most this
+            value; 0 never reports it and 1 always does.
+        min_ac_g: Minimum minor allele count for ancestry-specific genotype columns.
+        min_ac_h: Minimum minor allele count for the homogeneous genotype column.
+        block_size: Maximum number of variants read and tested at once.
+        chrom: Test only this chromosome, or None for all.
+        variants: Test only these variant IDs, or None for all.
+    """
+
+    trait_type: TraitType
+    test_type: TestType
+    adjust_lanc: bool
+    impute: bool
+    p_het_threshold: float
+    min_ac_g: int
+    min_ac_h: int
+    block_size: int
+    chrom: str | None = None
+    variants: list[str] | None = None
 
 
 def _dump_test_func_call(path: str | Path, test_func, test_args: tuple, metadata: dict) -> None:
@@ -239,16 +274,10 @@ def _step2_block(
     M: Array,
     Q: Array,
     phenotypes: list[str],
-    trait_type: TraitType,
-    test_type: TestType,
     block: np.ndarray,
     idx_sample: Array | None,
-    min_ac_g: int,
-    min_ac_h: int,
     extra_args: dict,
-    adjust_lanc: bool,
-    impute: bool,
-    p_het_threshold: float,
+    config: Step2Config,
     debug_dump_path: str | Path | None = None,
 ) -> pa.Table:
     """Run step 2 for a single block of variants
@@ -260,14 +289,12 @@ def _step2_block(
         Q: A (N, C) jax array. The orthogonal matrix Q in the QR decomposition of
             the covariates. For trait_type="bt", this is weighted by estimated
             variance in the covariate-only model.
+        phenotypes: A list of phenotype names
         block: A (B,) jax array of variant indices
         idx_sample: An optional numpy array with ordered indices of samples (in
             the psam file) to retain
-        min_ac_g: minimum minor allele count for ancestry-specific genotype columns
-        min_ac_h: minimum minor allele count for the homogeneous genotype column
         extra_args: A dict containing extra arguments needed for trait_type="bt"
-        adjust_lanc: A boolean indicating whether to adjust tests for local ancestry
-        impute: Whether to impute the phenotype. Much faster, but only available for qt traits
+        config: Settings for this step 2 run
         debug_dump_path: If provided, write the exact arguments passed to the
             selected statistics kernel (`test_func`) for this block to an .npz
             file, for troubleshooting. Intended for developer use on a single block.
@@ -277,10 +304,10 @@ def _step2_block(
         G = G[idx_sample]
         L = L[idx_sample]
 
-    if impute:
+    if config.impute:
         M = M[:, 0][:, None]
     G, L, M, N_eff, af_lanc, prop_lanc, allele_G_mask, allele_H_mask = _prep_block(
-        G, L, M, min_ac_g, min_ac_h
+        G, L, M, config.min_ac_g, config.min_ac_h
     )
 
     _, B, K, _ = G.shape
@@ -288,8 +315,8 @@ def _step2_block(
     N_eff = jnp.broadcast_to(N_eff, (Y.shape[1]))
     valid_idx = np.broadcast_to(np.asarray(allele_G_mask.any(axis=1) | allele_H_mask), (B, P))
 
-    if trait_type == TraitType.QT:
-        if impute:
+    if config.trait_type == TraitType.QT:
+        if config.impute:
             G_qt = G[:, :, :, 0]
             L_qt = L[:, :, :, 0]
             Q_qt = Q[:, :, 0]
@@ -300,7 +327,7 @@ def _step2_block(
             G_qt, L_qt, Q_qt, N_eff_qt = G, L, Q, N_eff
             allele_G_mask_qt, allele_H_mask_qt = allele_G_mask, allele_H_mask
 
-        if adjust_lanc:
+        if config.adjust_lanc:
             test_args = (
                 G_qt,
                 L_qt,
@@ -312,22 +339,26 @@ def _step2_block(
             )
         else:
             test_args = (G_qt, Y, Q_qt, N_eff_qt, allele_G_mask_qt, allele_H_mask_qt)
-        test_func = _QT_FUNCTIONS[(test_type, adjust_lanc, impute)]
+        test_func = _QT_FUNCTIONS[(config.test_type, config.adjust_lanc, config.impute)]
     else:
-        if adjust_lanc:
+        if config.adjust_lanc:
             test_args = (G, L, Y, Q, extra_args["offset"], M, allele_G_mask, allele_H_mask)
         else:
             test_args = (G, Y, Q, extra_args["offset"], M, allele_G_mask, allele_H_mask)
-        test_func = _BT_FUNCTIONS[(test_type, adjust_lanc)]
+        test_func = _BT_FUNCTIONS[(config.test_type, config.adjust_lanc)]
 
     # Het-vs-hom is computed for every variant and masked by the threshold below, except
     # for the binary score test, where it needs an extra logistic fit per variant: there
     # it is skipped here and computed afterwards only for the selected variants.
     selective_score_diff = (
-        trait_type == TraitType.BT and test_type == TestType.SCORE and p_het_threshold < 1
+        config.trait_type == TraitType.BT
+        and config.test_type == TestType.SCORE
+        and config.p_het_threshold < 1
     )
     if selective_score_diff:
-        test_func = {True: bt_score_lanc_no_diff, False: bt_score_nolanc_no_diff}[adjust_lanc]
+        test_func = {True: bt_score_lanc_no_diff, False: bt_score_nolanc_no_diff}[
+            config.adjust_lanc
+        ]
 
     if debug_dump_path is not None:
         _dump_test_func_call(
@@ -336,10 +367,10 @@ def _step2_block(
             test_args,
             {
                 "block": block,
-                "trait_type": trait_type.value,
-                "test_type": test_type.value,
-                "adjust_lanc": adjust_lanc,
-                "impute": impute,
+                "trait_type": config.trait_type.value,
+                "test_type": config.test_type.value,
+                "adjust_lanc": config.adjust_lanc,
+                "impute": config.impute,
             },
         )
 
@@ -368,16 +399,16 @@ def _step2_block(
     if selective_score_diff:
         selected = (
             np.zeros((B, P), dtype=bool)
-            if p_het_threshold == 0
-            else np.asarray(log10p_het <= np.log10(p_het_threshold))
+            if config.p_het_threshold == 0
+            else np.asarray(log10p_het <= np.log10(config.p_het_threshold))
         )
-        if adjust_lanc:
+        if config.adjust_lanc:
             selected &= np.asarray(test_converged, dtype=bool)
         log10p_het_vs_hom = np.full((B, P), np.nan, dtype=log10p_het.dtype)
         test_converged = np.array(
             np.broadcast_to(np.asarray(test_converged, dtype=bool), (B, P)), copy=True
         )
-        diff_func = _BT_FUNCTIONS[(TestType.SCORE, adjust_lanc)]
+        diff_func = _BT_FUNCTIONS[(TestType.SCORE, config.adjust_lanc)]
         for phenotype_idx in range(P):
             selected_idx = np.flatnonzero(selected[:, phenotype_idx])
             for chunk, n_real in _fixed_size_chunks(selected_idx, _SELECTED_CHUNK_SIZE):
@@ -392,7 +423,7 @@ def _step2_block(
                     allele_H_mask,
                     chunk,
                     phenotype_idx,
-                    adjust_lanc,
+                    config.adjust_lanc,
                 )
                 diff_result = diff_func(*diff_args)
                 variant_idx = chunk[:n_real]
@@ -404,11 +435,11 @@ def _step2_block(
                 test_converged[variant_idx, phenotype_idx] = np.asarray(
                     diff_result.converged, dtype=bool
                 ).reshape(-1)[:n_real]
-    if p_het_threshold < 1 and not selective_score_diff:
+    if config.p_het_threshold < 1 and not selective_score_diff:
         selected = (
             jnp.zeros((B, P), dtype=bool)
-            if p_het_threshold == 0
-            else log10p_het <= np.log10(p_het_threshold)
+            if config.p_het_threshold == 0
+            else log10p_het <= np.log10(config.p_het_threshold)
         )
         log10p_het_vs_hom = jnp.where(selected, log10p_het_vs_hom, jnp.nan)
 
@@ -491,16 +522,7 @@ def _step2_dataset(
     X: Array,
     idx_sample: Array | None,
     phenotypes: list[str],
-    trait_type: TraitType,
-    test_type: TestType,
-    chrom: str | None,
-    B: int = 500,
-    min_ac_g: int = 1,
-    min_ac_h: int = 1,
-    variants: list[str] | None = None,
-    adjust_lanc: bool = True,
-    impute: bool = False,
-    p_het_threshold: float = 1.0,
+    config: Step2Config,
     debug_dump_path: str | Path | None = None,
 ) -> None:
     """Run step 2 for a single dataset
@@ -515,29 +537,20 @@ def _step2_dataset(
         idx_sample: An optional numpy array with ordered indices of samples (in
             the psam file) to retain
         phenotypes: A list of phenotype names
-        trait_type: either qt or bt
-        test_type: either score or wald
-        B: The block size (max number of variants to read at once)
-        min_ac_g: minimum minor allele count for ancestry-specific genotype columns
-        min_ac_h: minimum minor allele count for the homogeneous genotype column
-        variants: An optional list of variant IDs to retain
-        adjust_lanc: A boolean indicating whether to adjust tests for local ancestry
-        impute: Whether to impute the phenotype. Much faster, but only available for qt traits
+        config: Settings for this step 2 run
         debug_dump_path: If provided, write the exact arguments passed to the
             selected statistics kernel for only the first block processed to an
             .npz file, for troubleshooting
     """
-    if not 0 <= p_het_threshold <= 1:
-        raise ValueError("p_het_threshold must be in [0, 1].")
-
-    idx_variant = get_variant_indices(dataset, variants)
+    idx_variant = get_variant_indices(dataset, config.variants)
 
     variants_by_chromosome = group_variant_indices_by_chromosome(dataset, idx_variant)
-    if chrom is not None:
-        chroms = [chrom] if chrom in variants_by_chromosome else []
+    if config.chrom is not None:
+        chroms = [config.chrom] if config.chrom in variants_by_chromosome else []
     else:
         chroms = list(variants_by_chromosome)
 
+    B = config.block_size
     n_blocks = sum((len(variants_by_chromosome[c]) + B - 1) // B for c in chroms)
 
     ## Perform step 2 for each chromosome and block
@@ -559,7 +572,7 @@ def _step2_dataset(
             extra_args = {}
 
             Yc = Y  # chromosome-specific Y
-            if trait_type == TraitType.QT:
+            if config.trait_type == TraitType.QT:
                 Yc = Yc - step1_pred_chr
                 Yc = Yc - jnp.sum(Yc * M, axis=0) / jnp.sum(M, axis=0)
             else:
@@ -591,22 +604,16 @@ def _step2_dataset(
 
             for block in blocks:
                 result_table = _step2_block(
-                    dataset,
-                    Yc,
-                    M,
-                    Q,
-                    phenotypes,
-                    trait_type,
-                    test_type,
-                    block,
-                    idx_sample,
-                    min_ac_g,
-                    min_ac_h,
-                    extra_args,
-                    adjust_lanc,
-                    impute,
-                    p_het_threshold,
-                    debug_dump_path,
+                    dataset=dataset,
+                    Y=Yc,
+                    M=M,
+                    Q=Q,
+                    phenotypes=phenotypes,
+                    block=block,
+                    idx_sample=idx_sample,
+                    extra_args=extra_args,
+                    config=config,
+                    debug_dump_path=debug_dump_path,
                 )
                 debug_dump_path = None  # only dump the first block processed
 
@@ -730,6 +737,19 @@ def step2(
         elif impute:
             raise ValueError("impute must be False for binary traits")
 
+        config = Step2Config(
+            trait_type=trait_type_enum,
+            test_type=test_type_enum,
+            adjust_lanc=adjust_lanc,
+            impute=impute,
+            p_het_threshold=p_het_threshold,
+            min_ac_g=min_ac_g,
+            min_ac_h=min_ac_h,
+            block_size=B,
+            chrom=chrom,
+            variants=variants,
+        )
+
         time_total_start = time.perf_counter()
         for dataset in datasets:
             pgen_path = dataset.plink_prefix + ".pgen"
@@ -737,25 +757,16 @@ def step2(
 
             time_ds_start = time.perf_counter()
             _step2_dataset(
-                dataset,
-                writer,
-                Y,
-                M,
-                step1_predictions_np,
-                X,
-                idx_sample,
-                phenotypes,
-                trait_type_enum,
-                test_type_enum,
-                chrom,
-                B,
-                min_ac_g,
-                min_ac_h,
-                variants,
-                adjust_lanc,
-                impute,
-                p_het_threshold,
-                debug_dump_path,
+                dataset=dataset,
+                writer=writer,
+                Y=Y,
+                M=M,
+                step1_predictions=step1_predictions_np,
+                X=X,
+                idx_sample=idx_sample,
+                phenotypes=phenotypes,
+                config=config,
+                debug_dump_path=debug_dump_path,
             )
             debug_dump_path = None  # only dump the first block of the first dataset
             time_ds = str(timedelta(seconds=int(time.perf_counter() - time_ds_start)))
