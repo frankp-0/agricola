@@ -63,6 +63,9 @@ class ParquetRotatingWriter:
             max_partitions=5000,
             max_open_files=5000,
             existing_data_behavior="overwrite_or_ignore",
+            # Write rows in the order they were produced, so output is reproducible run to
+            # run. Without this, PyArrow's threaded writer may reorder rows (no speed cost).
+            preserve_order=True,
         )
 
         self.buffer.clear()

@@ -469,6 +469,36 @@ def test_writer_does_not_flush_or_mark_success_on_error(tmp_path):
     assert not list(outdir.rglob("*.parquet"))
 
 
+@pytest.mark.parametrize("partition_phenotype", [True, False])
+def test_writer_keeps_rows_in_write_order(tmp_path, partition_phenotype):
+    # Regression: Parquet output rows used to come out in a different order on each run
+    n_tables, rows_per_table = 200, 50
+    tables = [
+        pa.table(
+            {
+                "row": pa.array(np.arange(i * rows_per_table, (i + 1) * rows_per_table)),
+                "phenotype": pa.array(["y0", "y1"] * (rows_per_table // 2), type=pa.string()),
+            }
+        )
+        for i in range(n_tables)
+    ]
+    outdir = tmp_path / "out"
+    with ParquetRotatingWriter(outdir, partition_phenotype=partition_phenotype) as writer:
+        for table in tables:
+            writer.write(table)
+
+    expected = pa.concat_tables(tables).to_pandas()
+    files = sorted(outdir.rglob("*.parquet"))
+    if partition_phenotype:
+        for file in files:
+            rows = pd.read_parquet(file)["row"].to_numpy()
+            phenotype = file.parent.name
+            np.testing.assert_array_equal(rows, expected["row"][expected["phenotype"] == phenotype])
+    else:
+        (file,) = files
+        np.testing.assert_array_equal(pd.read_parquet(file)["row"].to_numpy(), expected["row"])
+
+
 def test_fixed_size_chunks_pad_last_chunk_and_report_real_entries():
     chunks = list(_fixed_size_chunks(np.array([3, 5, 8, 9, 12]), size=2))
 
