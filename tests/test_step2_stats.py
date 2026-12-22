@@ -391,15 +391,17 @@ def test_bt_nolanc_wald_edge(toy_bt_edge):
 def _het_vs_hom_reference_design(G, L):
     """Centered float64 columns for the edge fixtures, which adjust for an intercept only.
 
-    In these fixtures genotype column 0 equals ancestry column 0 and genotype column 4
-    and ancestry column 3 are zero, so the het-vs-hom design is genotype columns 1-3
-    beyond the homogeneous column and the nonzero ancestry columns.
+    In these fixtures genotype column 0 equals ancestry column 0, and genotype column 4
+    and ancestry column 3 are zero. Genotype column 3 is then exactly
+    H - L0 - G1 - G2, so beyond the nonzero ancestry columns and H, the het-vs-hom
+    design is spanned by genotype columns 1 and 2 alone. Using only those keeps the
+    reference full rank, so it needs no rank threshold of its own.
     """
     G = np.asarray(G, dtype=np.float64)
     G = G - G.mean(0)
     L = np.asarray(L, dtype=np.float64)
     L = L - L.mean(0)
-    return G[:, 1:4], L[:, :3], G.sum(1)
+    return G[:, 1:3], L[:, :3], G.sum(1)
 
 
 def test_qt_het_vs_hom_score_matches_reference_on_rank_deficient_design(toy_qt_edge):
@@ -414,13 +416,12 @@ def test_qt_het_vs_hom_score_matches_reference_on_rank_deficient_design(toy_qt_e
 
     r_L = resid(y - y.mean(), Lc)
     mse_null = r_L @ r_L / (N_eff - Lc.shape[1])
-    U, s, _ = np.linalg.svd(resid(D, np.column_stack([Lc, Hc])), full_matrices=False)
-    U = U[:, s > 1e-8 * s.max()]
-    expected = np.sum((U.T @ r_L) ** 2) / mse_null
+    basis, _ = np.linalg.qr(resid(D, np.column_stack([Lc, Hc])))
+    expected = np.sum((basis.T @ r_L) ** 2) / mse_null
 
     result = _qt_score_lanc(G, L, Y, Q, N_eff)
 
-    assert U.shape[1] == int(result.df_diff) == 2
+    assert int(result.df_diff) == D.shape[1] == 2
     np.testing.assert_allclose(np.asarray(result.chisq_diff)[0], expected, rtol=1e-4)
 
 
@@ -441,13 +442,11 @@ def test_bt_het_vs_hom_score_matches_reference_on_rank_deficient_design(toy_bt_e
     score = D.T @ (y - mu)
     WX, WD = W[:, None] * X, W[:, None] * D
     information = D.T @ WD - WD.T @ X @ np.linalg.solve(X.T @ WX, X.T @ WD)
-    evals, evecs = np.linalg.eigh(information)
-    keep = evals > 1e-8 * evals.max()
-    expected = np.sum((evecs[:, keep].T @ score) ** 2 / evals[keep])
+    expected = score @ np.linalg.solve(information, score)
 
     result = _bt_score_lanc(G, L, Y, Q, offset, M)
 
-    assert keep.sum() == int(result.df_diff) == 2
+    assert int(result.df_diff) == D.shape[1] == 2
     np.testing.assert_allclose(np.asarray(result.chisq_diff), expected, rtol=1e-4)
 
 
