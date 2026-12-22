@@ -22,6 +22,7 @@ from .common import (
     prep_geno,
     prep_lanc_geno,
     qr_resid,
+    qr_with_rank,
 )
 
 ### ─────────────────────────────────────────────────────────────
@@ -71,13 +72,7 @@ def _qt_score_lanc(
         )
 
     r_diff = r_L - H2 * (H2.T @ r_L / HtH)
-    Q_diff, R_diff = jnp.linalg.qr(G_diff, mode="reduced")
-    rank_tol = (
-        jnp.finfo(G_diff.dtype).eps
-        * max(G_diff.shape)
-        * jnp.max(jnp.abs(jnp.diagonal(R_diff)), initial=0)
-    )
-    diff_rank = jnp.abs(jnp.diagonal(R_diff)) > rank_tol
+    Q_diff, diff_rank = qr_with_rank(G_diff)
     chisq_diff = jnp.sum((Q_diff.T @ r_diff) ** 2 * diff_rank[:, None], axis=0) / mse_null
     chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
 
@@ -127,13 +122,7 @@ def _qt_score_nolanc(
         )
 
     r_diff = Y - H2 * (H2.T @ Y / HtH)
-    Q_diff, R_diff = jnp.linalg.qr(G_diff, mode="reduced")
-    rank_tol = (
-        jnp.finfo(G_diff.dtype).eps
-        * max(G_diff.shape)
-        * jnp.max(jnp.abs(jnp.diagonal(R_diff)), initial=0)
-    )
-    diff_rank = jnp.abs(jnp.diagonal(R_diff)) > rank_tol
+    Q_diff, diff_rank = qr_with_rank(G_diff)
     chisq_diff = jnp.sum((Q_diff.T @ r_diff) ** 2 * diff_rank[:, None], axis=0) / mse_null
     chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
 

@@ -25,6 +25,7 @@ from .common import (
     masked_inv,
     prep_geno,
     prep_lanc_geno,
+    qr_with_rank,
 )
 
 ### ─────────────────────────────────────────────────────────────
@@ -120,22 +121,10 @@ def _bt_score_lanc(
     G_diff = G[:, :-1] - G[:, -1, None]
     G_diff_w = G_diff * W_hom[:, None]
     X_hom_w = X_hom * W_hom[:, None]
-    Q_hom, R_hom_design = jnp.linalg.qr(X_hom_w, mode="reduced")
-    hom_rank_tol = (
-        jnp.finfo(X_hom_w.dtype).eps
-        * max(X_hom_w.shape)
-        * jnp.max(jnp.abs(jnp.diagonal(R_hom_design)), initial=0)
-    )
-    hom_rank = jnp.abs(jnp.diagonal(R_hom_design)) > hom_rank_tol
+    Q_hom, hom_rank = qr_with_rank(X_hom_w)
     Q_hom = Q_hom * hom_rank
     G_diff_w = G_diff_w - Q_hom @ (Q_hom.T @ G_diff_w)
-    Q_diff, R_diff = jnp.linalg.qr(G_diff_w, mode="reduced")
-    rank_tol = (
-        jnp.finfo(G_diff_w.dtype).eps
-        * max(G_diff_w.shape)
-        * jnp.max(jnp.abs(jnp.diagonal(R_diff)), initial=0)
-    )
-    diff_rank = jnp.abs(jnp.diagonal(R_diff)) > rank_tol
+    Q_diff, diff_rank = qr_with_rank(G_diff_w)
     score_design = Q_diff / jnp.where(W_hom[:, None] > 0, W_hom[:, None], 1)
     chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2 * diff_rank)
     chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
@@ -213,13 +202,7 @@ def _bt_score_nolanc(
     G_diff = G - H_design * ((G * W_hom[:, None] ** 2).T @ H / jnp.sum((H * W_hom) ** 2)).T
     G_diff = G_diff[:, :-1]
     G_diff_w = G_diff * W_hom[:, None]
-    Q_diff, R_diff = jnp.linalg.qr(G_diff_w, mode="reduced")
-    rank_tol = (
-        jnp.finfo(G_diff_w.dtype).eps
-        * max(G_diff_w.shape)
-        * jnp.max(jnp.abs(jnp.diagonal(R_diff)), initial=0)
-    )
-    diff_rank = jnp.abs(jnp.diagonal(R_diff)) > rank_tol
+    Q_diff, diff_rank = qr_with_rank(G_diff_w)
     score_design = Q_diff / jnp.where(W_hom[:, None] > 0, W_hom[:, None], 1)
     chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2 * diff_rank)
     chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)

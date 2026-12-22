@@ -18,7 +18,7 @@ from agricola.statistics.binary import (
     bt_wald_lanc,
     bt_wald_nolanc,
 )
-from agricola.statistics.common import KernelResult, het_score, lanc_basis
+from agricola.statistics.common import KernelResult, het_score, lanc_basis, qr_with_rank
 from agricola.statistics.quantitative import (
     _qt_score_lanc,
     _qt_score_nolanc,
@@ -401,6 +401,25 @@ def test_het_score_uses_joint_coefficients_and_variances():
     np.testing.assert_allclose(beta[:, 0], expected_beta[:, 0])
     np.testing.assert_allclose(chisq_anc[:, 0], expected_anc, rtol=1e-6)
     np.testing.assert_allclose(chisq_het, expected_het, rtol=1e-6)
+
+
+def test_qr_with_rank_matches_numpy_matrix_rank():
+    rng = np.random.default_rng(0)
+    A = rng.normal(size=(50, 3))
+    # Columns 3 and 4 are linear combinations of the first three
+    X = jnp.asarray(np.column_stack([A, A[:, 0] + A[:, 1], 2 * A[:, 2]]))
+
+    Q, rank_mask = qr_with_rank(X)
+
+    assert Q.shape == X.shape
+    assert int(rank_mask.sum()) == np.linalg.matrix_rank(np.asarray(X)) == 3
+    np.testing.assert_array_equal(np.asarray(rank_mask), [True, True, True, False, False])
+
+
+def test_qr_with_rank_all_zero_design_has_no_independent_columns():
+    _, rank_mask = qr_with_rank(jnp.zeros((10, 2)))
+
+    assert not np.asarray(rank_mask).any()
 
 
 def test_lanc_basis_uses_observed_rows_for_rank():

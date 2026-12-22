@@ -140,6 +140,26 @@ def qr_resid(X: Array, Q: Array) -> Array:
     return X - Q @ (Q.T @ X)
 
 
+def qr_with_rank(X: Array) -> tuple[Array, Array]:
+    """Reduced QR factorization with a mask of numerically independent columns.
+
+    A column counts as independent when its |R_jj| exceeds
+    eps * max(N, K) * max_j |R_jj|, the usual relative tolerance (as in
+    `numpy.linalg.matrix_rank`). Q is returned unmasked; callers apply the mask so
+    array shapes stay fixed.
+
+    Args:
+        X: Design matrix, (N, K).
+
+    Returns:
+        Q, (N, K), and the independent-column mask, (K,) bool.
+    """
+    Q, R = qr(X, mode="reduced")
+    r_diag = jnp.abs(jnp.diagonal(R))
+    rank_tol = jnp.finfo(X.dtype).eps * max(X.shape) * jnp.max(r_diag, initial=0)
+    return Q, r_diag > rank_tol
+
+
 def _project_and_mask_collinear(
     X: Array, QL: Array, mask: Array | None = None
 ) -> tuple[Array, ...]:
@@ -191,10 +211,7 @@ def lanc_basis(L: Array, mask: Array | None = None) -> tuple[Array, Array]:
     rows in the returned basis for JAX shape stability.
     """
     L_for_rank = L if mask is None else L * mask[:, None]
-    QL, R = qr(L_for_rank, mode="reduced")
-    r_diag = jnp.abs(jnp.diagonal(R))
-    rank_tol = jnp.finfo(L.dtype).eps * max(L.shape) * jnp.max(r_diag)
-    L_mask = r_diag > rank_tol
+    QL, L_mask = qr_with_rank(L_for_rank)
     return QL * L_mask, L_mask
 
 
