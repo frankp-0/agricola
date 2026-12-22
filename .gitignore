@@ -8,4 +8,5 @@ wheels/
 
 # Misc
 .coverage
+.jax_cache/
 site/

@@ -13,6 +13,9 @@ uv run ruff format .         # format
 uv run pytest                # tests (run from the repository root)
 ```
 
+The tests keep compiled JAX kernels in `.jax_cache/` (see `tests/conftest.py`), so the
+first run is slower than later ones. Delete the folder to clear it.
+
 CI runs lint, the format check, tests, and a wheel smoke test on every push to `main` and
 `develop` and on pull requests.
 

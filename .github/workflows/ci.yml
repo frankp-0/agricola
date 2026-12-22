@@ -32,6 +32,14 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --dev
+      # Compiled JAX kernels from earlier runs (see tests/conftest.py). Entries are
+      # keyed by JAX on the compiled program, so a restored cache is never stale.
+      - uses: actions/cache@v4
+        with:
+          path: .jax_cache
+          key: jax-cache-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('uv.lock') }}-${{ github.sha }}
+          restore-keys: |
+            jax-cache-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('uv.lock') }}-
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest
