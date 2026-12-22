@@ -2,6 +2,16 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.7.2] - 2026-12-21
+
+[v1.7.2]: https://github.com/frankp-0/agricola/compare/v1.7.1...v1.7.2
+
+### Fixed
+
+- Step 2 could fail while writing results for binary traits with the score test,
+  `--no-adjust-lanc` and a `--p-het-threshold` between 0 and 1. `CONVERGED` is now
+  always a boolean column for binary traits and is documented in the output schema.
+
 ## [v1.7.1] - 2026-12-21
 
 [v1.7.1]: https://github.com/frankp-0/agricola/compare/v1.7.0...v1.7.1
