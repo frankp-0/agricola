@@ -11,9 +11,11 @@ perform single variant association tests. The entry-point is the `step2` functio
 import logging
 import shutil
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
@@ -38,6 +40,7 @@ from ..statistics.binary import (
     bt_wald_lanc,
     bt_wald_nolanc,
 )
+from ..statistics.common import KernelResult
 from ..statistics.quantitative import (
     qt_score_lanc,
     qt_score_lanc_impute,
@@ -54,6 +57,11 @@ from .progress import ProgressReporter
 from .writer import ParquetRotatingWriter
 
 logger = logging.getLogger(__name__)
+
+
+### ─────────────────────────────────────────────────────────────
+### Settings
+### ─────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -90,25 +98,9 @@ class Step2Config:
     variants: list[str] | None = None
 
 
-def _dump_test_func_call(path: str | Path, test_func, test_args: tuple, metadata: dict) -> None:
-    """Write a statistics kernel call to an .npz file for troubleshooting.
-
-    Saves the positional arguments passed to a `test_func` (e.g. `qt_score_lanc`),
-    along with the function name and some block-level metadata, so that the exact
-    call can be reloaded and re-run in isolation outside of the full step-2 pipeline.
-
-    Args:
-        path: Output .npz file path
-        test_func: The statistics kernel that was called
-        test_args: The positional arguments passed to `test_func`
-        metadata: Extra scalar/array metadata to store alongside the arguments
-    """
-    path = Path(path)
-    payload = {f"arg_{i}": np.asarray(arg) for i, arg in enumerate(test_args)}
-    payload["test_func_name"] = np.array(getattr(test_func, "__name__", str(test_func)))
-    payload.update({key: np.asarray(value) for key, value in metadata.items()})
-    np.savez(path, **payload)
-    logger.info("Wrote debug dump of %s inputs to %s", payload["test_func_name"], path)
+### ─────────────────────────────────────────────────────────────
+### Test kernels
+### ─────────────────────────────────────────────────────────────
 
 
 _QT_FUNCTIONS = {
@@ -128,6 +120,270 @@ _BT_FUNCTIONS = {
     (TestType.SCORE, False): bt_score_nolanc,
     (TestType.WALD, False): bt_wald_nolanc,
 }
+
+
+### ─────────────────────────────────────────────────────────────
+### Block stages
+### ─────────────────────────────────────────────────────────────
+#
+# `_step2_block` runs these in order: load the block, choose the test kernel and its
+# inputs, turn the kernel's statistics into log10 p-values, apply the het-vs-hom
+# threshold, and build the output table.
+
+
+class _BlockData(NamedTuple):
+    """Genotypes for one block of B variants, prepared for testing."""
+
+    G: Array
+    """Ancestry-specific genotypes, centered over observed samples, (N, B, K, P)."""
+    L: Array
+    """Local ancestry without the first ancestry, centered the same way, (N, B, K-1, P)."""
+    M: Array
+    """Observed-sample mask, (N, P), or (N, 1) when imputing."""
+    N_eff: Array
+    """Number of observed samples per phenotype, (P,)."""
+    af_lanc: Array
+    """Allele frequency on each ancestry, (B, K, P)."""
+    prop_lanc: Array
+    """Proportion of haplotypes from each ancestry, (B, K, P)."""
+    allele_G_mask: Array
+    """Ancestry-specific columns passing the minor allele count filter, (B, K, P)."""
+    allele_H_mask: Array
+    """Homogeneous columns passing the minor allele count filter, (B, P)."""
+    reported: np.ndarray
+    """Variants written to the output: any column passes the filter, (B, P)."""
+
+
+class _BlockResults(NamedTuple):
+    """Effect estimates and log10 p-values for one block of B variants and P phenotypes."""
+
+    beta_het: Array
+    """Ancestry-specific effects, (B, K, P)."""
+    beta_hom: Array
+    """Homogeneous effect, (B, P)."""
+    log10p_het: np.ndarray
+    """Joint test of the ancestry-specific effects, (B, P)."""
+    log10p_hom: np.ndarray
+    """Test of the homogeneous effect, (B, P)."""
+    log10p_cct: np.ndarray
+    """Cauchy combination of the het and hom tests, (B, P)."""
+    log10p_anc: np.ndarray
+    """Per-ancestry tests, (B, K, P)."""
+    log10p_het_vs_hom: Array
+    """Het-vs-hom test, NaN where not computed or not reported, (B, P)."""
+    converged: np.ndarray | None
+    """Binary traits: whether all logistic fits converged, (B, P). None for
+    quantitative traits."""
+
+
+def _uses_selected_het_vs_hom(config: Step2Config) -> bool:
+    """Whether het-vs-hom is computed only for selected variants, in a second pass.
+
+    Het-vs-hom is computed for every variant inside the test kernel and then masked
+    by the threshold, except for the binary score test with a threshold below 1: there
+    it needs an extra logistic fit per variant, so the kernel skips it and
+    `_selected_het_vs_hom` computes it only for the selected variants.
+    """
+    return (
+        config.trait_type == TraitType.BT
+        and config.test_type == TestType.SCORE
+        and config.p_het_threshold < 1
+    )
+
+
+@jit
+def _prep_block(G, L, M, min_ac_g, min_ac_h):
+    """Center genotypes over observed samples and compute per-ancestry allele summaries.
+
+    Returns the centered G and L (L without its first ancestry), M, the observed sample
+    count, allele frequency and haplotype proportion per ancestry, and the minor allele
+    count masks for the ancestry-specific and homogeneous columns.
+    """
+    N_eff = jnp.sum(M, axis=0)
+    GM = G[:, :, :, None] * M[:, None, None, :]
+    LM = L[:, :, :, None] * M[:, None, None, :]
+    ac = GM.sum(axis=0)
+    lac = LM.sum(axis=0)
+    af_lanc = ac / lac
+    prop_lanc = lac / N_eff[None, None, :] / 2
+    L = L[:, :, 1:]
+    LM = LM[:, :, 1:, :]
+    G = G[:, :, :, None] - GM.sum(axis=0) / N_eff
+    L = L[:, :, :, None] - LM.sum(axis=0) / N_eff
+    minor_ac = jnp.minimum(ac, lac - ac)
+    minor_ac_hom = jnp.minimum(ac.sum(axis=1), lac.sum(axis=1) - ac.sum(axis=1))
+    allele_G_mask = minor_ac >= min_ac_g
+    allele_H_mask = minor_ac_hom >= min_ac_h
+    return G, L, M, N_eff, af_lanc, prop_lanc, allele_G_mask, allele_H_mask
+
+
+def _load_block(
+    dataset: LancData,
+    block: np.ndarray,
+    idx_sample: Array | None,
+    M: Array,
+    n_phenotypes: int,
+    config: Step2Config,
+) -> _BlockData:
+    """Read a block of genotypes and local ancestry and apply the allele count filters."""
+    G, L = get_geno_lanc_deconv(dataset, block)
+    if idx_sample is not None:
+        G = G[idx_sample]
+        L = L[idx_sample]
+
+    if config.impute:
+        M = M[:, 0][:, None]
+    G, L, M, N_eff, af_lanc, prop_lanc, allele_G_mask, allele_H_mask = _prep_block(
+        G, L, M, config.min_ac_g, config.min_ac_h
+    )
+
+    n_variants = G.shape[1]
+    reported = np.broadcast_to(
+        np.asarray(allele_G_mask.any(axis=1) | allele_H_mask), (n_variants, n_phenotypes)
+    )
+    return _BlockData(
+        G=G,
+        L=L,
+        M=M,
+        N_eff=jnp.broadcast_to(N_eff, (n_phenotypes)),
+        af_lanc=af_lanc,
+        prop_lanc=prop_lanc,
+        allele_G_mask=allele_G_mask,
+        allele_H_mask=allele_H_mask,
+        reported=reported,
+    )
+
+
+def _kernel_call(
+    data: _BlockData, Y: Array, Q: Array, extra_args: dict, config: Step2Config
+) -> tuple[Callable, tuple]:
+    """Choose the test kernel for this run and assemble its positional arguments."""
+    G, L, Q_, N_eff = data.G, data.L, Q, data.N_eff
+    allele_G_mask, allele_H_mask = data.allele_G_mask, data.allele_H_mask
+
+    if config.trait_type == TraitType.QT:
+        if config.impute:
+            # With imputed phenotypes all phenotypes share one design
+            G, L, Q_, N_eff = G[:, :, :, 0], L[:, :, :, 0], Q_[:, :, 0], N_eff[0]
+            allele_G_mask, allele_H_mask = allele_G_mask[:, :, 0], allele_H_mask[:, 0]
+        if config.adjust_lanc:
+            args = (G, L, Y, Q_, N_eff, allele_G_mask, allele_H_mask)
+        else:
+            args = (G, Y, Q_, N_eff, allele_G_mask, allele_H_mask)
+        return _QT_FUNCTIONS[(config.test_type, config.adjust_lanc, config.impute)], args
+
+    offset = extra_args["offset"]
+    if config.adjust_lanc:
+        args = (G, L, Y, Q_, offset, data.M, allele_G_mask, allele_H_mask)
+    else:
+        args = (G, Y, Q_, offset, data.M, allele_G_mask, allele_H_mask)
+    if _uses_selected_het_vs_hom(config):
+        kernel = bt_score_lanc_no_diff if config.adjust_lanc else bt_score_nolanc_no_diff
+    else:
+        kernel = _BT_FUNCTIONS[(config.test_type, config.adjust_lanc)]
+    return kernel, args
+
+
+# Below this log10 p-value, tan(pi * (0.5 - p)) is replaced by its asymptote 1 / (pi * p).
+_CCT_SMALL_LOG10P = -15.0
+_LOG10_PI = np.log10(np.pi)
+
+
+def _log10p_cct(log10p_het: ArrayLike, log10p_hom: ArrayLike) -> np.ndarray:
+    """Equal-weight Cauchy combination test of two p-values, in log10 space.
+
+    Computes log10 of p = 1/2 - arctan(T)/pi, where T = sum_i 0.5 * tan(pi * (0.5 - p_i)),
+    without materializing tiny p-values. For p_i below 1e-15 the term
+    tan(pi * (0.5 - p_i)) is replaced by its asymptote 1 / (pi * p_i). All terms are
+    scaled by 10**-shift, where shift is the largest such -log10(p_i), so that
+    p-values below the float64 range do not overflow. For T > 0 the identity
+    1/2 - arctan(T)/pi = arctan(1/T)/pi avoids the cancellation in the direct form,
+    and for very large T, p = 1 / (pi * T).
+
+    Args:
+        log10p_het: Array of log10 p-values for the heterogeneous model
+        log10p_hom: Array of log10 p-values for the homogeneous model (same shape)
+
+    Returns:
+        Array of log10 combined p-values. NaN inputs propagate to NaN outputs.
+    """
+    log10p = np.stack(
+        [np.asarray(log10p_het, dtype=np.float64), np.asarray(log10p_hom, dtype=np.float64)]
+    )
+    small = log10p < _CCT_SMALL_LOG10P
+    shift = np.max(np.where(small, -log10p, 0.0), axis=0)
+
+    with np.errstate(divide="ignore", over="ignore", under="ignore", invalid="ignore"):
+        # tan(pi * (0.5 - p)) == 1 / tan(pi * p), which keeps full precision as p -> 0.
+        scaled_terms = np.where(
+            small,
+            10.0 ** (-log10p - shift) / np.pi,
+            10.0**-shift / np.tan(np.pi * 10.0**log10p),
+        )
+        scaled_T = 0.5 * np.sum(scaled_terms, axis=0)  # T = scaled_T * 10**shift
+        log10_T = shift + np.log10(scaled_T)
+        large_T = (scaled_T > 0) & (log10_T > -_CCT_SMALL_LOG10P)
+
+        T = np.where(large_T, 1.0, scaled_T * 10.0**shift)
+        p_moderate = np.where(T > 0, np.arctan(1.0 / T) / np.pi, 0.5 - np.arctan(T) / np.pi)
+        log10p_cct = np.where(large_T, -log10_T - _LOG10_PI, np.log10(p_moderate))
+
+    # A p-value of exactly zero dominates the combination.
+    return np.where(np.any(log10p == -np.inf, axis=0), -np.inf, log10p_cct)
+
+
+def _block_results(result: KernelResult, B: int, K: int, P: int) -> _BlockResults:
+    """Convert a kernel's chi-square statistics into effect estimates and log10 p-values."""
+    chisq_diff = jnp.reshape(result.chisq_diff, (B, P))
+    df_diff = result.df_diff
+    if df_diff.ndim == 1:
+        df_diff = df_diff[:, None]
+    log10p_het_vs_hom = chi2.logsf(chisq_diff, df_diff) / np.log(10)
+
+    chisq_hom = jnp.reshape(result.chisq_hom, (B, P))
+    chisq_anc = jnp.reshape(result.chisq_anc, (B, K, P))
+    df_het = result.df_het
+    if df_het.ndim < 2:
+        df_het = jnp.broadcast_to(df_het[:, None], (B, P))
+    df_het = jnp.reshape(df_het, (B, P))
+    chisq_het = jnp.reshape(result.chisq_het, (B, P))
+
+    log10p_het = chi2.logsf(chisq_het, df_het) / np.log(10)
+    log10p_hom = chi2.logsf(chisq_hom, 1) / np.log(10)
+    return _BlockResults(
+        beta_het=jnp.reshape(result.beta_het, (B, K, P)),
+        beta_hom=jnp.reshape(result.beta_hom, (B, P)),
+        log10p_het=log10p_het,
+        log10p_hom=log10p_hom,
+        log10p_cct=_log10p_cct(log10p_het, log10p_hom),
+        log10p_anc=chi2.logsf(chisq_anc, 1) / np.log(10),
+        log10p_het_vs_hom=log10p_het_vs_hom,
+        converged=result.converged,
+    )
+
+
+def _het_vs_hom(
+    results: _BlockResults,
+    data: _BlockData,
+    Y: Array,
+    Q: Array,
+    extra_args: dict,
+    config: Step2Config,
+) -> _BlockResults:
+    """Apply --p-het-threshold: report het-vs-hom only where P_HET is at most it."""
+    if _uses_selected_het_vs_hom(config):
+        return _selected_het_vs_hom(results, data, Y, Q, extra_args["offset"], config)
+    if config.p_het_threshold == 1:
+        return results
+    B, P = results.log10p_het.shape
+    selected = (
+        jnp.zeros((B, P), dtype=bool)
+        if config.p_het_threshold == 0
+        else results.log10p_het <= np.log10(config.p_het_threshold)
+    )
+    return results._replace(
+        log10p_het_vs_hom=jnp.where(selected, results.log10p_het_vs_hom, jnp.nan)
+    )
 
 
 # The binary score test computes het-vs-hom only for variants selected by
@@ -191,76 +447,106 @@ def _selected_diff_args(
     )
 
 
-### ─────────────────────────────────────────────────────────────
-### Helpers
-### ─────────────────────────────────────────────────────────────
+def _selected_het_vs_hom(
+    results: _BlockResults,
+    data: _BlockData,
+    Y: Array,
+    Q: Array,
+    offset: Array,
+    config: Step2Config,
+) -> _BlockResults:
+    """Binary score test: compute het-vs-hom for the selected variants only.
 
-# Below this log10 p-value, tan(pi * (0.5 - p)) is replaced by its asymptote 1 / (pi * p).
-_CCT_SMALL_LOG10P = -15.0
-_LOG10_PI = np.log10(np.pi)
-
-
-def _log10p_cct(log10p_het: ArrayLike, log10p_hom: ArrayLike) -> np.ndarray:
-    """Equal-weight Cauchy combination test of two p-values, in log10 space.
-
-    Computes log10 of p = 1/2 - arctan(T)/pi, where T = sum_i 0.5 * tan(pi * (0.5 - p_i)),
-    without materializing tiny p-values. For p_i below 1e-15 the term
-    tan(pi * (0.5 - p_i)) is replaced by its asymptote 1 / (pi * p_i). All terms are
-    scaled by 10**-shift, where shift is the largest such -log10(p_i), so that
-    p-values below the float64 range do not overflow. For T > 0 the identity
-    1/2 - arctan(T)/pi = arctan(1/T)/pi avoids the cancellation in the direct form,
-    and for very large T, p = 1 / (pi * T).
-
-    Args:
-        log10p_het: Array of log10 p-values for the heterogeneous model
-        log10p_hom: Array of log10 p-values for the homogeneous model (same shape)
-
-    Returns:
-        Array of log10 combined p-values. NaN inputs propagate to NaN outputs.
+    A variant is selected when P_HET is at most the threshold and, with local-ancestry
+    adjustment, its first-pass logistic fit converged. Selected variants go through
+    the full kernel in fixed-size chunks (see `_SELECTED_CHUNK_SIZE`).
     """
-    log10p = np.stack(
-        [np.asarray(log10p_het, dtype=np.float64), np.asarray(log10p_hom, dtype=np.float64)]
+    B, P = results.log10p_het.shape
+    selected = (
+        np.zeros((B, P), dtype=bool)
+        if config.p_het_threshold == 0
+        else np.asarray(results.log10p_het <= np.log10(config.p_het_threshold))
     )
-    small = log10p < _CCT_SMALL_LOG10P
-    shift = np.max(np.where(small, -log10p, 0.0), axis=0)
+    if config.adjust_lanc:
+        selected &= np.asarray(results.converged, dtype=bool)
 
-    with np.errstate(divide="ignore", over="ignore", under="ignore", invalid="ignore"):
-        # tan(pi * (0.5 - p)) == 1 / tan(pi * p), which keeps full precision as p -> 0.
-        scaled_terms = np.where(
-            small,
-            10.0 ** (-log10p - shift) / np.pi,
-            10.0**-shift / np.tan(np.pi * 10.0**log10p),
-        )
-        scaled_T = 0.5 * np.sum(scaled_terms, axis=0)  # T = scaled_T * 10**shift
-        log10_T = shift + np.log10(scaled_T)
-        large_T = (scaled_T > 0) & (log10_T > -_CCT_SMALL_LOG10P)
+    log10p_het_vs_hom = np.full((B, P), np.nan, dtype=results.log10p_het.dtype)
+    converged = np.array(
+        np.broadcast_to(np.asarray(results.converged, dtype=bool), (B, P)), copy=True
+    )
+    kernel = _BT_FUNCTIONS[(TestType.SCORE, config.adjust_lanc)]
+    for phenotype_idx in range(P):
+        selected_idx = np.flatnonzero(selected[:, phenotype_idx])
+        for chunk, n_real in _fixed_size_chunks(selected_idx, _SELECTED_CHUNK_SIZE):
+            args = _selected_diff_args(
+                data.G,
+                data.L,
+                Y,
+                Q,
+                offset,
+                data.M,
+                data.allele_G_mask,
+                data.allele_H_mask,
+                chunk,
+                phenotype_idx,
+                config.adjust_lanc,
+            )
+            result = kernel(*args)
+            variant_idx = chunk[:n_real]
+            chisq_diff = np.asarray(result.chisq_diff).reshape(-1)[:n_real]
+            df_diff = np.asarray(result.df_diff).reshape(-1)[:n_real]
+            log10p_het_vs_hom[variant_idx, phenotype_idx] = chi2.logsf(
+                chisq_diff, df_diff
+            ) / np.log(10)
+            converged[variant_idx, phenotype_idx] = np.asarray(
+                result.converged, dtype=bool
+            ).reshape(-1)[:n_real]
+    return results._replace(log10p_het_vs_hom=log10p_het_vs_hom, converged=converged)
 
-        T = np.where(large_T, 1.0, scaled_T * 10.0**shift)
-        p_moderate = np.where(T > 0, np.arctan(1.0 / T) / np.pi, 0.5 - np.arctan(T) / np.pi)
-        log10p_cct = np.where(large_T, -log10_T - _LOG10_PI, np.log10(p_moderate))
 
-    # A p-value of exactly zero dominates the combination.
-    return np.where(np.any(log10p == -np.inf, axis=0), -np.inf, log10p_cct)
+def _results_table(
+    dataset: LancData,
+    block: np.ndarray,
+    phenotypes: list[str],
+    data: _BlockData,
+    results: _BlockResults,
+) -> pa.Table:
+    """Build the output table: one row per reported variant and phenotype."""
+    B, K = data.af_lanc.shape[:2]
+    P = len(phenotypes)
+    ancestries = dataset.ancestries
+    # (column names, values of shape (B, n_columns, P))
+    groups = [
+        (["N"], np.broadcast_to(data.N_eff, (B, 1, P))),
+        ([f"AF_{a}" for a in ancestries], np.broadcast_to(data.af_lanc, (B, K, P))),
+        ([f"LA_PROP_{a}" for a in ancestries], np.broadcast_to(data.prop_lanc, (B, K, P))),
+        ([f"BETA_{a}" for a in ancestries], results.beta_het),
+        (["BETA_HOM"], results.beta_hom[:, None, :]),
+        (["LOG10P_HET"], results.log10p_het[:, None, :]),
+        (["LOG10P_HOM"], results.log10p_hom[:, None, :]),
+        (["LOG10P_CCT"], results.log10p_cct[:, None, :]),
+        ([f"LOG10P_{a}" for a in ancestries], results.log10p_anc),
+        (["LOG10P_HET_VS_HOM"], results.log10p_het_vs_hom[:, None, :]),
+        # LOG10P_LRT is a deprecated duplicate of LOG10P_HET_VS_HOM
+        (["LOG10P_LRT"], results.log10p_het_vs_hom[:, None, :]),
+    ]
+    colnames = [name for names, _ in groups for name in names]
+    values = np.concatenate([group_values for _, group_values in groups], axis=1)
+    converged = None if results.converged is None else np.asarray(results.converged)
 
-
-@jit
-def _prep_block(G, L, M, min_ac_g, min_ac_h):
-    N_eff = jnp.sum(M, axis=0)
-    GM = G[:, :, :, None] * M[:, None, None, :]
-    LM = L[:, :, :, None] * M[:, None, None, :]
-    ac = GM.sum(axis=0)
-    lac = LM.sum(axis=0)
-    af_lanc = ac / lac
-    prop_lanc = lac / N_eff[None, None, :] / 2
-    L = L[:, :, 1:]
-    LM = LM[:, :, 1:, :]
-    G = G[:, :, :, None] - GM.sum(axis=0) / N_eff
-    L = L[:, :, :, None] - LM.sum(axis=0) / N_eff
-    minor_ac = jnp.minimum(ac, lac - ac)
-    minor_ac_hom = jnp.minimum(ac.sum(axis=1), lac.sum(axis=1) - ac.sum(axis=1))
-    allele_G_mask = minor_ac >= min_ac_g
-    allele_H_mask = minor_ac_hom >= min_ac_h
-    return G, L, M, N_eff, af_lanc, prop_lanc, allele_G_mask, allele_H_mask
+    variant_info = dataset.get_info(block)
+    tables = []
+    for i, phenotype in enumerate(phenotypes):
+        rows = data.reported[:, i]
+        info = pa.Table.from_pandas(variant_info[rows].reset_index(drop=True), preserve_index=False)
+        columns = {name: info[name] for name in info.column_names}
+        for j, name in enumerate(colnames):
+            columns[name] = pa.array(values[rows, j, i])
+        if converged is not None:
+            columns["CONVERGED"] = pa.array(converged[rows, i])
+        columns["phenotype"] = pa.array([phenotype] * rows.sum(), type=pa.string())
+        tables.append(pa.table(columns))
+    return pa.concat_tables(tables)
 
 
 ### ─────────────────────────────────────────────────────────────
@@ -280,237 +566,37 @@ def _step2_block(
     config: Step2Config,
     debug_dump_path: str | Path | None = None,
 ) -> pa.Table:
-    """Run step 2 for a single block of variants
+    """Run step 2 for a single block of variants.
 
     Args:
         dataset: A LancData object
         Y: A (N, P) jax array of outcomes
         M: A (N, P) mask for missing values in the phenotypes/covariates
-        Q: A (N, C) jax array. The orthogonal matrix Q in the QR decomposition of
-            the covariates. For trait_type="bt", this is weighted by estimated
-            variance in the covariate-only model.
+        Q: A (N, C, P) jax array. Orthonormal basis of the covariates for each
+            phenotype, over its observed samples.
         phenotypes: A list of phenotype names
-        block: A (B,) jax array of variant indices
+        block: A (B,) array of variant indices
         idx_sample: An optional numpy array with ordered indices of samples (in
             the psam file) to retain
-        extra_args: A dict containing extra arguments needed for trait_type="bt"
+        extra_args: Extra inputs for binary traits (the null-model offset)
         config: Settings for this step 2 run
         debug_dump_path: If provided, write the exact arguments passed to the
-            selected statistics kernel (`test_func`) for this block to an .npz
-            file, for troubleshooting. Intended for developer use on a single block.
+            selected statistics kernel for this block to an .npz file, for
+            troubleshooting. Intended for developer use on a single block.
+
+    Returns:
+        The block's results, one row per reported variant and phenotype.
     """
-    G, L = get_geno_lanc_deconv(dataset, block)
-    if idx_sample is not None:
-        G = G[idx_sample]
-        L = L[idx_sample]
-
-    if config.impute:
-        M = M[:, 0][:, None]
-    G, L, M, N_eff, af_lanc, prop_lanc, allele_G_mask, allele_H_mask = _prep_block(
-        G, L, M, config.min_ac_g, config.min_ac_h
-    )
-
-    _, B, K, _ = G.shape
-    _, P = Y.shape
-    N_eff = jnp.broadcast_to(N_eff, (Y.shape[1]))
-    valid_idx = np.broadcast_to(np.asarray(allele_G_mask.any(axis=1) | allele_H_mask), (B, P))
-
-    if config.trait_type == TraitType.QT:
-        if config.impute:
-            G_qt = G[:, :, :, 0]
-            L_qt = L[:, :, :, 0]
-            Q_qt = Q[:, :, 0]
-            N_eff_qt = N_eff[0]
-            allele_G_mask_qt = allele_G_mask[:, :, 0]
-            allele_H_mask_qt = allele_H_mask[:, 0]
-        else:
-            G_qt, L_qt, Q_qt, N_eff_qt = G, L, Q, N_eff
-            allele_G_mask_qt, allele_H_mask_qt = allele_G_mask, allele_H_mask
-
-        if config.adjust_lanc:
-            test_args = (
-                G_qt,
-                L_qt,
-                Y,
-                Q_qt,
-                N_eff_qt,
-                allele_G_mask_qt,
-                allele_H_mask_qt,
-            )
-        else:
-            test_args = (G_qt, Y, Q_qt, N_eff_qt, allele_G_mask_qt, allele_H_mask_qt)
-        test_func = _QT_FUNCTIONS[(config.test_type, config.adjust_lanc, config.impute)]
-    else:
-        if config.adjust_lanc:
-            test_args = (G, L, Y, Q, extra_args["offset"], M, allele_G_mask, allele_H_mask)
-        else:
-            test_args = (G, Y, Q, extra_args["offset"], M, allele_G_mask, allele_H_mask)
-        test_func = _BT_FUNCTIONS[(config.test_type, config.adjust_lanc)]
-
-    # Het-vs-hom is computed for every variant and masked by the threshold below, except
-    # for the binary score test, where it needs an extra logistic fit per variant: there
-    # it is skipped here and computed afterwards only for the selected variants.
-    selective_score_diff = (
-        config.trait_type == TraitType.BT
-        and config.test_type == TestType.SCORE
-        and config.p_het_threshold < 1
-    )
-    if selective_score_diff:
-        test_func = {True: bt_score_lanc_no_diff, False: bt_score_nolanc_no_diff}[
-            config.adjust_lanc
-        ]
-
+    P = Y.shape[1]
+    data = _load_block(dataset, block, idx_sample, M, P, config)
+    kernel, kernel_args = _kernel_call(data, Y, Q, extra_args, config)
     if debug_dump_path is not None:
-        _dump_test_func_call(
-            debug_dump_path,
-            test_func,
-            test_args,
-            {
-                "block": block,
-                "trait_type": config.trait_type.value,
-                "test_type": config.test_type.value,
-                "adjust_lanc": config.adjust_lanc,
-                "impute": config.impute,
-            },
-        )
+        _dump_test_func_call(debug_dump_path, kernel, kernel_args, block, config)
 
-    result = test_func(*test_args)
-    # None for quantitative traits
-    test_converged = result.converged
-    chisq_diff = jnp.reshape(result.chisq_diff, (B, P))
-    df_diff = result.df_diff
-    if df_diff.ndim == 1:
-        df_diff = df_diff[:, None]
-    log10p_het_vs_hom = chi2.logsf(chisq_diff, df_diff) / np.log(10)
-
-    chisq_hom = jnp.reshape(result.chisq_hom, (B, P))
-    beta_hom = jnp.reshape(result.beta_hom, (B, P))
-    beta_het = jnp.reshape(result.beta_het, (B, K, P))
-    chisq_anc = jnp.reshape(result.chisq_anc, (B, K, P))
-    df_het = result.df_het
-    if df_het.ndim < 2:
-        df_het = jnp.broadcast_to(df_het[:, None], (B, P))
-    df_het = jnp.reshape(df_het, (B, P))
-    chisq_het = jnp.reshape(result.chisq_het, (B, P))
-
-    log10p_anc = chi2.logsf(chisq_anc, 1) / np.log(10)
-    log10p_het = chi2.logsf(chisq_het, df_het) / np.log(10)
-    log10p_hom = chi2.logsf(chisq_hom, 1) / np.log(10)
-    if selective_score_diff:
-        selected = (
-            np.zeros((B, P), dtype=bool)
-            if config.p_het_threshold == 0
-            else np.asarray(log10p_het <= np.log10(config.p_het_threshold))
-        )
-        if config.adjust_lanc:
-            selected &= np.asarray(test_converged, dtype=bool)
-        log10p_het_vs_hom = np.full((B, P), np.nan, dtype=log10p_het.dtype)
-        test_converged = np.array(
-            np.broadcast_to(np.asarray(test_converged, dtype=bool), (B, P)), copy=True
-        )
-        diff_func = _BT_FUNCTIONS[(TestType.SCORE, config.adjust_lanc)]
-        for phenotype_idx in range(P):
-            selected_idx = np.flatnonzero(selected[:, phenotype_idx])
-            for chunk, n_real in _fixed_size_chunks(selected_idx, _SELECTED_CHUNK_SIZE):
-                diff_args = _selected_diff_args(
-                    G,
-                    L,
-                    Y,
-                    Q,
-                    extra_args["offset"],
-                    M,
-                    allele_G_mask,
-                    allele_H_mask,
-                    chunk,
-                    phenotype_idx,
-                    config.adjust_lanc,
-                )
-                diff_result = diff_func(*diff_args)
-                variant_idx = chunk[:n_real]
-                diff_chisq = np.asarray(diff_result.chisq_diff).reshape(-1)[:n_real]
-                diff_df = np.asarray(diff_result.df_diff).reshape(-1)[:n_real]
-                log10p_het_vs_hom[variant_idx, phenotype_idx] = chi2.logsf(
-                    diff_chisq, diff_df
-                ) / np.log(10)
-                test_converged[variant_idx, phenotype_idx] = np.asarray(
-                    diff_result.converged, dtype=bool
-                ).reshape(-1)[:n_real]
-    if config.p_het_threshold < 1 and not selective_score_diff:
-        selected = (
-            jnp.zeros((B, P), dtype=bool)
-            if config.p_het_threshold == 0
-            else log10p_het <= np.log10(config.p_het_threshold)
-        )
-        log10p_het_vs_hom = jnp.where(selected, log10p_het_vs_hom, jnp.nan)
-
-    log10p_cct = _log10p_cct(log10p_het, log10p_hom)
-
-    ## Create array with results
-    result_components = [
-        np.broadcast_to(N_eff, (B, 1, P)),
-        np.broadcast_to(af_lanc, (B, K, P)),
-        np.broadcast_to(prop_lanc, (B, K, P)),
-        beta_het,
-        beta_hom[:, None, :],
-        log10p_het[:, None, :],
-        log10p_hom[:, None, :],
-        log10p_cct[:, None, :],
-        log10p_anc,
-    ]
-
-    ## Get column names for results
-    ancs = dataset.ancestries
-    colnames: list[str] = [
-        "N",
-        *["AF_" + anc for anc in ancs],
-        *["LA_PROP_" + anc for anc in ancs],
-        *["BETA_" + anc for anc in ancs],
-        "BETA_HOM",
-        "LOG10P_HET",
-        "LOG10P_HOM",
-        "LOG10P_CCT",
-        *["LOG10P_" + anc for anc in ancs],
-    ]
-
-    if log10p_het_vs_hom is not None:
-        result_components.append(log10p_het_vs_hom[:, None, :])
-        result_components.append(log10p_het_vs_hom[:, None, :])
-        colnames.extend(["LOG10P_HET_VS_HOM", "LOG10P_LRT"])
-
-    result_arr = np.concatenate(result_components, axis=1)
-    converged = None
-    if test_converged is not None:
-        converged = np.asarray(test_converged)
-
-    ## Get info on variants in block
-    block_info = dataset.get_info(block)  # all variants
-
-    ## Create single DataFrame
-    p = Y.shape[1]
-    tables = []
-
-    for i in range(p):
-        idx = valid_idx[:, i]
-
-        block_table = pa.Table.from_pandas(
-            block_info[idx].reset_index(drop=True),
-            preserve_index=False,
-        )
-
-        columns = {name: block_table[name] for name in block_table.column_names}
-
-        for j, name in enumerate(colnames):
-            columns[name] = pa.array(result_arr[idx, j, i])
-        if converged is not None:
-            columns["CONVERGED"] = pa.array(converged[idx, i])
-
-        columns["phenotype"] = pa.array([phenotypes[i]] * idx.sum(), type=pa.string())
-
-        tables.append(pa.table(columns))
-
-    result_table = pa.concat_tables(tables)
-
-    return result_table
+    _, B, K, _ = data.G.shape
+    results = _block_results(kernel(*kernel_args), B, K, P)
+    results = _het_vs_hom(results, data, Y, Q, extra_args, config)
+    return _results_table(dataset, block, phenotypes, data, results)
 
 
 def _step2_dataset(
@@ -773,3 +859,44 @@ def step2(
 
         time_total = str(timedelta(seconds=int(time.perf_counter() - time_total_start)))
         logger.info("Step 2 completed in: %s", time_total)
+
+
+### ─────────────────────────────────────────────────────────────
+### Debugging
+### ─────────────────────────────────────────────────────────────
+
+
+def _dump_test_func_call(
+    path: str | Path,
+    test_func: Callable,
+    test_args: tuple,
+    block: np.ndarray,
+    config: Step2Config,
+) -> None:
+    """Write a statistics kernel call to an .npz file for troubleshooting.
+
+    Saves the positional arguments passed to a `test_func` (e.g. `qt_score_lanc`) as
+    `arg_0`, `arg_1`, ..., with the function name (`test_func_name`), the block's
+    variant indices and the run settings, so that the exact call can be reloaded and
+    re-run in isolation outside of the full step-2 pipeline.
+
+    Args:
+        path: Output .npz file path
+        test_func: The statistics kernel that was called
+        test_args: The positional arguments passed to `test_func`
+        block: The block's variant indices, (B,)
+        config: Settings for this step 2 run
+    """
+    path = Path(path)
+    payload = {f"arg_{i}": np.asarray(arg) for i, arg in enumerate(test_args)}
+    payload["test_func_name"] = np.array(getattr(test_func, "__name__", str(test_func)))
+    metadata = {
+        "block": block,
+        "trait_type": config.trait_type.value,
+        "test_type": config.test_type.value,
+        "adjust_lanc": config.adjust_lanc,
+        "impute": config.impute,
+    }
+    payload.update({key: np.asarray(value) for key, value in metadata.items()})
+    np.savez(path, **payload)
+    logger.info("Wrote debug dump of %s inputs to %s", payload["test_func_name"], path)
