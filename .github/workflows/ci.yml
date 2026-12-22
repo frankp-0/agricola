@@ -42,6 +42,7 @@ jobs:
             jax-cache-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('uv.lock') }}-
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      - run: uv run pyright
       - run: uv run pytest
 
   build:

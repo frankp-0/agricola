@@ -35,6 +35,7 @@ build-backend = "setuptools.build_meta"
 dev = [
   "ipython>=9.16.1",
   "mkdocstrings-python>=2.0.7",
+  "pyright>=1.1.414",
   "pytest>=9.1.1",
   "pytest-cov>=7.1.0",
   "ruff>=0.16.4",
@@ -77,6 +78,10 @@ agricola = "agricola.cli:main_entry"
 [project.optional-dependencies]
 cuda = ["jax[cuda]>=0.11.1"]
 tpu = ["jax[tpu]>=0.11.1"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
