@@ -2,6 +2,27 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.7.3] - 2026-12-22
+
+[v1.7.3]: https://github.com/frankp-0/agricola/compare/v1.7.2...v1.7.3
+
+### Fixed
+
+- Rank-deficiency checks used tolerances that grow with the number of samples, which in
+  single precision (the default) discarded real information at biobank scale: valid
+  covariates could be rejected as collinear from about 1M samples, and rare-ancestry
+  columns or genotypes strongly correlated with local ancestry could be dropped from
+  tests. All checks now use one rule that does not depend on sample size.
+- The heterogeneous-versus-homogeneous score statistic could be wrong when the
+  het-vs-hom design was rank deficient, for example when one ancestry-specific genotype
+  column was fully explained by local ancestry.
+
+### Changed
+
+- The binary score test is faster with a `--p-het-threshold` between 0 and 1: the
+  selected variants no longer trigger a new compilation for each distinct number of
+  selected variants. The documentation now explains which threshold values are intended.
+
 ## [v1.7.2] - 2026-12-21
 
 [v1.7.2]: https://github.com/frankp-0/agricola/compare/v1.7.1...v1.7.2
