@@ -2,12 +2,16 @@
 # Copyright (c) 2026 Franklin Ockerman
 # See LICENSE.txt file for full license text
 
-"""The command line interface for agricola."""
+"""The command line interface for agricola.
+
+Options shared by several commands are defined once in `options.py`. Heavy imports
+(JAX, the pipeline) happen inside the commands, so `--help` stays fast.
+"""
 
 from __future__ import annotations
 
 import pickle
-from enum import Enum
+from typing import Annotated
 
 import typer
 
@@ -19,6 +23,47 @@ from .data import (
     load_variants,
 )
 from .formatting import get_options_msg, list_from_csv
+from .options import (
+    DEFAULT_H2_PRIORS,
+    AdjustLanc,
+    Ancestries,
+    Backend,
+    BlockSize,
+    Catcovar,
+    CatcovarList,
+    Chrom,
+    Covar,
+    CovarFile,
+    CovarList,
+    DoublePrecision,
+    H2Prior,
+    Impute,
+    Lanc,
+    LancList,
+    Level0Dir,
+    Log,
+    Loocv,
+    MemoryMode,
+    MemoryModeOption,
+    MinAc,
+    MinAcG,
+    MinAcH,
+    Outdir,
+    Overwrite,
+    Pheno,
+    PhenoFile,
+    PhenoList,
+    PHetThreshold,
+    Plink,
+    PlinkList,
+    PruneBlocks,
+    SamplesFile,
+    Seed,
+    TestType,
+    TraitType,
+    VariantFile,
+    Verbose,
+)
 from .runtime import (
     get_version,
     logger,
@@ -27,15 +72,74 @@ from .runtime import (
     setup_logging,
 )
 
-DEFAULT_H2_PRIORS = "0.01,0.255,0.5,0.745,0.99"
-
 app = typer.Typer(help="agricola CLI")
 
 
-class MemoryMode(str, Enum):
-    STANDARD = "standard"
-    LOW = "low"
-    LOWEST = "lowest"
+### ─────────────────────────────────────────────────────────────
+### Steps shared by the commands
+### ─────────────────────────────────────────────────────────────
+
+
+def _set_double_precision(double_precision: bool) -> None:
+    """Switch JAX to double precision if requested. Must run before JAX computes."""
+    import jax
+
+    if double_precision:
+        jax.config.update("jax_enable_x64", True)
+
+
+def _load_samples_and_traits(
+    plinks: list[str],
+    samples_file: str | None,
+    pheno_file: str,
+    covar_file: str | None,
+    pheno: list[str] | None,
+    pheno_list: str | None,
+    covar: list[str] | None,
+    covar_list: str | None,
+    catcovar: list[str] | None,
+    catcovar_list: str | None,
+):
+    """Load phenotypes and covariates for the samples kept in all input files.
+
+    Returns:
+        Y (N, P), X (N, C) or None, the phenotype names, the kept sample IDs in psam
+        order, and their row indices in the psam file.
+    """
+    import numpy as np
+
+    samples, samples_psam = load_samples(plinks, samples_file)
+    Y, X, phenotypes, samples = load_pheno_and_covars(
+        pheno_file,
+        covar_file,
+        pheno,
+        pheno_list,
+        covar,
+        covar_list,
+        catcovar,
+        catcovar_list,
+        samples,
+    )
+    idx_sample = np.where(np.isin(samples_psam, samples))[0].astype(np.uint32)
+    return Y, X, phenotypes, samples, idx_sample
+
+
+def _parse_h2_priors(h2_prior: str):
+    """The comma-separated SNP heritability priors as a JAX array."""
+    import jax.numpy as jnp
+
+    return jnp.asarray([float(x) for x in h2_prior.split(",")])
+
+
+def _cv_masks_and_step1_key(seed: int, n_samples: int):
+    """Five-fold cross-validation masks and the random key for step 1, from one seed."""
+    import jax
+
+    from ..pipeline.step1.cross_validation import get_cv_mask
+
+    key_cv, key_step1 = jax.random.split(jax.random.key(seed))
+    train_mask, test_mask = get_cv_mask(n_samples, 5, key_cv)
+    return train_mask, test_mask, key_step1
 
 
 ### ─────────────────────────────────────────────────────────────
@@ -61,112 +165,52 @@ def main(
 
 @app.command()
 def step1(
-    plink: list[str] | None = typer.Option(
-        None,
-        help=(
-            "Plink2 file prefix. "
-            "This option can be repeated to specify multiple files. "
-            "This option OR --plink-list must be provided (not both). "
-            "Example: --plink-prefix chr1 --plink-prefix chr2"
+    *,
+    plink: Plink = None,
+    plink_list: PlinkList = None,
+    level0_dir: Level0Dir = None,
+    output: Annotated[
+        str,
+        typer.Option(
+            help="Output prefix. Step 1 predictions will be serialized and written to {output}.pkl"
         ),
-    ),
-    plink_list: str | None = typer.Option(
-        None,
-        help=(
-            "File containing plink2 prefixes, one per line. "
-            "This option OR --plink-prefix must be provided (not both). "
-        ),
-    ),
-    level0_dir: str | None = typer.Option(
-        None,
-        help=("Directory to save level 0 files to"),
-    ),
-    output: str = typer.Option(
-        ...,
-        help="Output prefix. Step 1 predictions will be serialized and written to {output}.pkl",
-    ),
-    pheno_file: str = typer.Option(..., help="Phenotype file"),
-    pheno: list[str] | None = typer.Option(None, help="Phenotype to include in analysis"),
-    pheno_list: str | None = typer.Option(
-        None, help="File containing phenotypes to include in analysis"
-    ),
-    covar_file: str | None = typer.Option(None, help="Covariates file"),
-    covar: list[str] | None = typer.Option(None, help="Covariate to include in analysis"),
-    covar_list: str | None = typer.Option(
-        None, help="File containing covariates to include in analysis"
-    ),
-    catcovar: list[str] | None = typer.Option(
-        None, help="Categorical covariate to include in analysis"
-    ),
-    catcovar_list: str | None = typer.Option(
-        None, help="File containing categorical covariates to include in analysis"
-    ),
-    samples_file: str | None = typer.Option(None, help="Samples file"),
-    variant_file: str | None = typer.Option(
-        None, help="File with variants to include, one per line"
-    ),
-    h2_prior: str = typer.Option(
-        DEFAULT_H2_PRIORS, help="SNP heritability priors, comma-separated"
-    ),
-    block_size: int = typer.Option(1000, help="Number of variants per block"),
-    seed: int = typer.Option(100, help="Random seed"),
-    trait_type: str = typer.Option("qt", help="Trait type: quantitative (qt) or binary (bt)"),
-    loocv: bool = typer.Option(
-        False, help="Use leave-one-out cross-validation (only for rare binary traits)"
-    ),
-    double_precision: bool = typer.Option(
-        False,
-        help=(
-            "Force double precision (default single precision) in JAX. This option "
-            "can be ignored if the environment variable JAX_ENABLE_X64=True is already set."
-        ),
-    ),
-    prune_blocks: bool = typer.Option(
-        True,
-        help=(
-            "Whether to sample variants in a dataset in level 0 so that n_variants (mod B) = 0. "
-            "This will improve speed with JIT compilations."
-        ),
-    ),
-    backend: str | None = typer.Option(
-        None,
-        help=(
-            "Jax backend to use (e.g. --backend cpu or --backend cuda. Jax automatically "
-            "detects the correct backend, but this can be specified to e.g. use "
-            "cpu instead of cuda devices. "
-        ),
-    ),
-    log: str | None = typer.Option(
-        None,
-        help=("Log file"),
-    ),
-    memory_mode: MemoryMode = typer.Option(
-        MemoryMode.STANDARD,
-        help="Ridge memory strategy: standard, low, or lowest.",
-    ),
-    verbose: bool = typer.Option(False),
+    ],
+    pheno_file: PhenoFile,
+    pheno: Pheno = None,
+    pheno_list: PhenoList = None,
+    covar_file: CovarFile = None,
+    covar: Covar = None,
+    covar_list: CovarList = None,
+    catcovar: Catcovar = None,
+    catcovar_list: CatcovarList = None,
+    samples_file: SamplesFile = None,
+    variant_file: VariantFile = None,
+    h2_prior: H2Prior = DEFAULT_H2_PRIORS,
+    block_size: BlockSize = 1000,
+    seed: Seed = 100,
+    trait_type: TraitType = "qt",
+    loocv: Loocv = False,
+    double_precision: DoublePrecision = False,
+    prune_blocks: PruneBlocks = True,
+    backend: Backend = None,
+    log: Log = None,
+    memory_mode: MemoryModeOption = MemoryMode.STANDARD,
+    verbose: Verbose = False,
 ) -> None:
     setup_logging(log, verbose)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
-
-    import jax
-
-    if double_precision:
-        jax.config.update("jax_enable_x64", True)
-
-    import jax.numpy as jnp
-    import numpy as np
+    _set_double_precision(double_precision)
 
     from ..pipeline.step1 import step1
-    from ..pipeline.step1.cross_validation import get_cv_mask
 
     ## Load data
     datasets, plinks = load_pgen_data(plink, plink_list)
     variants = load_variants(variant_file)
-    h2_prior_arr = jnp.asarray([float(x) for x in h2_prior.split(",")])
-    samples, samples_psam = load_samples(plinks, samples_file)
-    Y, X, phenotypes, samples = load_pheno_and_covars(
+    h2_prior_arr = _parse_h2_priors(h2_prior)
+    Y, X, phenotypes, samples, idx_sample = _load_samples_and_traits(
+        plinks,
+        samples_file,
         pheno_file,
         covar_file,
         pheno,
@@ -175,33 +219,28 @@ def step1(
         covar_list,
         catcovar,
         catcovar_list,
-        samples,
     )
-    idx_sample = np.where(np.isin(samples_psam, samples))[0].astype(np.uint32)
     logger.info("Datasets loaded")
 
-    ## Get train/test split
-    key_cv, key_step1 = jax.random.split(jax.random.key(seed))
-    train_mask, test_mask = get_cv_mask(len(Y), 5, key_cv)
-
     ## Run step 1
+    train_mask, test_mask, key_step1 = _cv_masks_and_step1_key(seed, len(Y))
     step1_predictions = step1(
-        datasets,
-        Y,
-        X,
-        phenotypes,
-        train_mask,
-        test_mask,
-        h2_prior_arr,
-        trait_type,
-        loocv,
-        block_size,
-        idx_sample,
-        variants,
-        level0_dir,
-        prune_blocks,
-        key_step1,
-        memory_mode.value,
+        datasets=datasets,
+        Y=Y,
+        X=X,
+        phenotypes=phenotypes,
+        train_mask=train_mask,
+        test_mask=test_mask,
+        h2_prior=h2_prior_arr,
+        trait_type=trait_type,
+        loocv=loocv,
+        B=block_size,
+        idx_sample=idx_sample,
+        variants=variants,
+        level0_dir=level0_dir,
+        prune_blocks=prune_blocks,
+        key=key_step1,
+        memory_mode=memory_mode.value,
     )
 
     for _, i in enumerate(step1_predictions):
@@ -214,172 +253,92 @@ def step1(
 
 @app.command()
 def step2(
-    plink: list[str] | None = typer.Option(
-        None,
-        help=(
-            "Plink2 file prefix. "
-            "This option can be repeated to specify multiple files. "
-            "This option OR --plink-list must be provided (not both). "
-            "Example: --plink-prefix chr1 --plink-prefix chr2"
+    *,
+    plink: Plink = None,
+    plink_list: PlinkList = None,
+    lanc: Lanc = None,
+    lanc_list: LancList = None,
+    ancestries: Ancestries = None,
+    step1_prefix: Annotated[
+        str | None,
+        typer.Option(
+            help=(
+                "Step 1 predictions are deserialized from prefix.pkl. "
+                "If not provided, agricola does not condition on whole-genome predictions. "
+            ),
         ),
-    ),
-    plink_list: str | None = typer.Option(
-        None,
-        help=(
-            "File containing plink2 prefixes, one per line. "
-            "This option OR --plink-prefix must be provided (not both). "
+    ] = None,
+    outdir: Outdir,
+    overwrite: Overwrite = False,
+    pheno_file: PhenoFile,
+    pheno: Pheno = None,
+    pheno_list: PhenoList = None,
+    covar_file: CovarFile = None,
+    covar: Covar = None,
+    covar_list: CovarList = None,
+    catcovar: Catcovar = None,
+    catcovar_list: CatcovarList = None,
+    samples_file: SamplesFile = None,
+    variant_file: VariantFile = None,
+    chrom: Chrom = None,
+    block_size: BlockSize = 1000,
+    min_ac: MinAc = 50,
+    min_ac_g: MinAcG = None,
+    min_ac_h: MinAcH = None,
+    trait_type: TraitType = "qt",
+    test_type: TestType = "score",
+    adjust_lanc: AdjustLanc = True,
+    impute: Impute = False,
+    p_het_threshold: PHetThreshold = 1.0,
+    double_precision: DoublePrecision = False,
+    partition_phenotypes: Annotated[
+        bool,
+        typer.Option(
+            help=(
+                "Whether to partition output parquet files in step 2 by phenotype. "
+                "If True, output files are written to e.g. outdir/trait0/part-0_0.parquet "
+                "With a large number of phenotypes, this can lead to very small .parquet "
+                "files unless --max-rows is increased"
+            ),
         ),
-    ),
-    lanc: list[str] | None = typer.Option(
-        None,
-        help=(
-            "Local ancestry .lanc file. "
-            "This option can be repeated to specify multiple files. "
-            "This option OR --lanc-list must be provided (not both). "
-            "Example: --lanc-file chr1.lanc --plink-prefix chr2.lanc"
+    ] = True,
+    max_rows: Annotated[
+        int | None,
+        typer.Option(
+            help=(
+                "Max number of rows/variants per phenotype to keep in memory before "
+                "writing an output file. If unspecified, agricola will use "
+                "5000000 / len(phenotypes)"
+            ),
         ),
-    ),
-    lanc_list: str | None = typer.Option(
-        None,
-        help=(
-            "File containing .lanc file paths, one per line. "
-            "This option OR --lanc-file must be provided (not both). "
+    ] = None,
+    debug_dump_path: Annotated[
+        str | None,
+        typer.Option(
+            help=(
+                "Developer option: write the selected statistics kernel inputs for the "
+                "first variant block to this .npz file"
+            ),
         ),
-    ),
-    ancestries: str | None = typer.Option(None, help="Ordered ancestry names, comma-separated"),
-    step1_prefix: str | None = typer.Option(
-        None,
-        help=(
-            "Step 1 predictions are deserialized from prefix.pkl. "
-            "If not provided, agricola does not condition on whole-genome predictions. "
-        ),
-    ),
-    outdir: str = typer.Option(
-        None,
-        help=("Output directory. If --no-overwrite, this directory must not exist. "),
-    ),
-    overwrite: bool = typer.Option(
-        False,
-        help=(
-            "Whether to overwrite outdir. If true, any existing folders and "
-            "files in outdir will be deleted."
-        ),
-    ),
-    pheno_file: str = typer.Option(..., help="Phenotype file"),
-    pheno: list[str] | None = typer.Option(None, help="Phenotype to include in analysis"),
-    pheno_list: str | None = typer.Option(
-        None, help="File containing phenotypes to include in analysis"
-    ),
-    covar_file: str | None = typer.Option(None, help="Covariates file"),
-    covar: list[str] | None = typer.Option(None, help="Covariate to include in analysis"),
-    covar_list: str | None = typer.Option(
-        None, help="File containing covariates to include in analysis"
-    ),
-    catcovar: list[str] | None = typer.Option(
-        None, help="Categorical covariate to include in analysis"
-    ),
-    catcovar_list: str | None = typer.Option(
-        None, help="File containing categorical covariates to include in analysis"
-    ),
-    samples_file: str | None = typer.Option(None, help="Samples file"),
-    variant_file: str | None = typer.Option(
-        None, help="File with variants to include, one per line"
-    ),
-    chrom: str | None = typer.Option(None, help="Chromosome"),
-    block_size: int = typer.Option(1000, help="Number of variants per block"),
-    min_ac: int = typer.Option(
-        50,
-        help=(
-            "Legacy minimum minor allele count for both G (ancestry-deconvoluted "
-            "genotype) and H (genotype)"
-        ),
-    ),
-    min_ac_g: int | None = typer.Option(
-        None, help="Minimum minor allele count for ancestry-deconvoluted genotypes"
-    ),
-    min_ac_h: int | None = typer.Option(
-        None, help="Minimum minor allele count for the total genotype"
-    ),
-    trait_type: str = typer.Option("qt", help="Trait type: quantitative (qt) or binary (bt)"),
-    test_type: str = typer.Option("score", help="Test type: score or wald"),
-    adjust_lanc: bool = typer.Option(True, help="Adjust single variant tests for local ancestry"),
-    impute: bool = typer.Option(
-        False,
-        help="Impute quantitative traits in step 2 (must be --no-impute for binary traits)",
-    ),
-    p_het_threshold: float = typer.Option(
-        1.0,
-        help=(
-            "Only report the heterogeneous-versus-homogeneous test when P_HET is at "
-            "most this value; set to 0 to never report it."
-        ),
-    ),
-    double_precision: bool = typer.Option(
-        False,
-        help=(
-            "Force double precision (default single precision) in JAX. This option "
-            "can be ignored if the environment variable JAX_ENABLE_X64=True is already set."
-        ),
-    ),
-    partition_phenotypes: bool = typer.Option(
-        True,
-        help=(
-            "Whether to partition output parquet files in step 2 by phenotype. "
-            "If True, output files are written to e.g. outdir/trait0/part-0_0.parquet "
-            "With a large number of phenotypes, this can lead to very small .parquet "
-            "files unless --max-rows is increased"
-        ),
-    ),
-    max_rows: int = typer.Option(
-        None,
-        help=(
-            "Max number of rows/variants per phenotype to keep in memory before "
-            "writing an output file. If unspecified, agricola will use "
-            "5000000 / len(phenotypes)"
-        ),
-    ),
-    debug_dump_path: str | None = typer.Option(
-        None,
-        help=(
-            "Developer option: write the selected statistics kernel inputs for the "
-            "first variant block to this .npz file"
-        ),
-    ),
-    backend: str | None = typer.Option(
-        None,
-        help=(
-            "Jax backend to use (e.g. --backend cpu or --backend cuda. "
-            "Jax automatically detects the correct backend, but this can be specified "
-            "to e.g. use cpu instead of cuda devices. "
-        ),
-    ),
-    log: str | None = typer.Option(
-        None,
-        help=("Log file"),
-    ),
-    verbose: bool = typer.Option(False),
+    ] = None,
+    backend: Backend = None,
+    log: Log = None,
+    verbose: Verbose = False,
 ) -> None:
     setup_logging(log, verbose)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
-
-    import jax
-
-    if double_precision:
-        jax.config.update("jax_enable_x64", True)
-
-    import numpy as np
+    _set_double_precision(double_precision)
 
     from ..pipeline.step2 import step2
 
     ## Load data
     ancestries_list = list_from_csv(ancestries)
     lanc_datasets, plinks, _ = load_lanc_data(plink, plink_list, lanc, lanc_list, ancestries_list)
-
     variants = load_variants(variant_file)
-    samples, samples_psam = load_samples(plinks, samples_file)
-
-    Y, X, phenotypes, samples = load_pheno_and_covars(
+    Y, X, phenotypes, samples, idx_sample = _load_samples_and_traits(
+        plinks,
+        samples_file,
         pheno_file,
         covar_file,
         pheno,
@@ -388,9 +347,7 @@ def step2(
         covar_list,
         catcovar,
         catcovar_list,
-        samples,
     )
-    idx_sample = np.where(np.isin(samples_psam, samples))[0].astype(np.uint32)
 
     ## Load step1 predictions
     if step1_prefix is not None:
@@ -407,203 +364,105 @@ def step2(
 
     ## Run step 2
     step2(
-        lanc_datasets,
-        Y,
-        X,
-        step1_predictions,
-        outdir,
-        phenotypes,
-        trait_type,
-        test_type,
-        chrom,
-        block_size,
-        min_ac,
-        idx_sample,
-        variants,
-        adjust_lanc,
-        impute,
-        overwrite,
-        partition_phenotypes,
-        max_rows,
-        p_het_threshold,
-        min_ac_g,
-        min_ac_h,
-        debug_dump_path,
+        datasets=lanc_datasets,
+        Y=Y,
+        X=X,
+        step1_predictions=step1_predictions,
+        outdir=outdir,
+        phenotypes=phenotypes,
+        trait_type=trait_type,
+        test_type=test_type,
+        chrom=chrom,
+        B=block_size,
+        min_ac=min_ac,
+        idx_sample=idx_sample,
+        variants=variants,
+        adjust_lanc=adjust_lanc,
+        impute=impute,
+        overwrite=overwrite,
+        partition_phenotype=partition_phenotypes,
+        max_rows=max_rows,
+        p_het_threshold=p_het_threshold,
+        min_ac_g=min_ac_g,
+        min_ac_h=min_ac_h,
+        debug_dump_path=debug_dump_path,
     )
 
 
 @app.command()
 def all_steps(
-    plink: list[str] | None = typer.Option(
-        None,
-        help=(
-            "Plink2 file prefix. "
-            "This option can be repeated to specify multiple files. "
-            "This option OR --plink-list must be provided (not both). "
-            "Example: --plink-prefix chr1 --plink-prefix chr2"
+    *,
+    plink: Plink = None,
+    plink_list: PlinkList = None,
+    lanc: Lanc = None,
+    lanc_list: LancList = None,
+    level0_dir: Level0Dir = None,
+    ancestries: Ancestries = None,
+    pheno_file: PhenoFile,
+    pheno: Pheno = None,
+    pheno_list: PhenoList = None,
+    covar_file: CovarFile = None,
+    covar: Covar = None,
+    covar_list: CovarList = None,
+    catcovar: Catcovar = None,
+    catcovar_list: CatcovarList = None,
+    outdir: Outdir,
+    overwrite: Overwrite = False,
+    samples_file: SamplesFile = None,
+    variant_file1: Annotated[
+        str | None, typer.Option(help="File with variants to include in step 0/1, one per line")
+    ] = None,
+    variant_file2: Annotated[
+        str | None, typer.Option(help="File with variants to include in step 2, one per line")
+    ] = None,
+    chrom: Chrom = None,
+    h2_prior: H2Prior = DEFAULT_H2_PRIORS,
+    block_size1: Annotated[int, typer.Option(help="Number of variants per block in step 1")] = 1000,
+    block_size2: Annotated[int, typer.Option(help="Number of variants per block in step 2")] = 500,
+    min_ac: MinAc = 50,
+    min_ac_g: MinAcG = None,
+    min_ac_h: MinAcH = None,
+    seed: Seed = 100,
+    trait_type: TraitType = "qt",
+    test_type: TestType = "score",
+    loocv: Loocv = False,
+    adjust_lanc: AdjustLanc = True,
+    impute: Impute = False,
+    p_het_threshold: PHetThreshold = 1.0,
+    double_precision: DoublePrecision = False,
+    prune_blocks: PruneBlocks = True,
+    partition_phenotypes: Annotated[
+        bool,
+        typer.Option(
+            help=(
+                "Whether to partition output parquet files in step 2 by phenotype. If "
+                "True, output files are written to e.g. outdir/trait0/part-0_0.parquet, "
+                "With a large number of phenotypes, this can lead to very small parquet "
+                "files unless --max-rows is increased."
+            ),
         ),
-    ),
-    plink_list: str | None = typer.Option(
-        None,
-        help=(
-            "File containing plink2 prefixes, one per line. "
-            "This option OR --plink-prefix must be provided (not both). "
+    ] = True,
+    max_rows: Annotated[
+        int | None,
+        typer.Option(
+            help=(
+                "Max number of rows/variants per phenotype to keep in memory before writing "
+                "an output file in step 2. If unspecified, agricola will use "
+                "5000000 / len(phenotypes)"
+            ),
         ),
-    ),
-    lanc: list[str] | None = typer.Option(
-        None,
-        help=(
-            "Local ancestry .lanc file. "
-            "This option can be repeated to specify multiple files. "
-            "This option OR --lanc-list must be provided (not both). "
-            "Example: --lanc-file chr1.lanc --plink-prefix chr2.lanc"
-        ),
-    ),
-    lanc_list: str | None = typer.Option(
-        None,
-        help=(
-            "File containing .lanc file paths, one per line. "
-            "This option OR --lanc-file must be provided (not both). "
-        ),
-    ),
-    level0_dir: str | None = typer.Option(
-        None,
-        help=("Directory to save level 0 files to"),
-    ),
-    ancestries: str | None = typer.Option(None, help="Ordered ancestry names, comma-separated"),
-    pheno_file: str = typer.Option(..., help="Phenotype file"),
-    pheno: list[str] | None = typer.Option(None, help="Phenotype to include in analysis"),
-    pheno_list: str | None = typer.Option(
-        None, help="File containing phenotypes to include in analysis"
-    ),
-    covar_file: str | None = typer.Option(None, help="Covariates file"),
-    covar: list[str] | None = typer.Option(None, help="Covariate to include in analysis"),
-    covar_list: str | None = typer.Option(
-        None, help="File containing covariates to include in analysis"
-    ),
-    catcovar: list[str] | None = typer.Option(
-        None, help="Categorical covariate to include in analysis"
-    ),
-    catcovar_list: str | None = typer.Option(
-        None, help="File containing categorical covariates to include in analysis"
-    ),
-    outdir: str = typer.Option(
-        None,
-        help=("Output directory. If --no-overwrite, this directory must not exist. "),
-    ),
-    overwrite: bool = typer.Option(
-        False,
-        help=(
-            "Whether to overwrite outdir. If true, any existing folders and files "
-            "in outdir will be deleted."
-        ),
-    ),
-    samples_file: str | None = typer.Option(None, help="Samples file"),
-    variant_file1: str | None = typer.Option(
-        None, help="File with variants to include in step 0/1, one per line"
-    ),
-    variant_file2: str | None = typer.Option(
-        None, help="File with variants to include in step 2, one per line"
-    ),
-    chrom: str | None = typer.Option(None, help="Chromosome"),
-    h2_prior: str = typer.Option(
-        DEFAULT_H2_PRIORS, help="SNP heritability priors, comma-separated"
-    ),
-    block_size1: int = typer.Option(1000, help="Number of variants per block in step 1"),
-    block_size2: int = typer.Option(500, help="Number of variants per block in step 2"),
-    min_ac: int = typer.Option(
-        50,
-        help=(
-            "Legacy minimum minor allele count for both G (ancestry-deconvoluted "
-            "genotype) and H (genotype)"
-        ),
-    ),
-    min_ac_g: int | None = typer.Option(
-        None, help="Minimum minor allele count for ancestry-deconvoluted genotypes"
-    ),
-    min_ac_h: int | None = typer.Option(
-        None, help="Minimum minor allele count for the total genotype"
-    ),
-    seed: int = typer.Option(100, help="Random seed"),
-    trait_type: str = typer.Option("qt", help="Trait type: quantitative (qt) or binary (bt)"),
-    test_type: str = typer.Option("score", help="Test type: score or wald"),
-    loocv: bool = typer.Option(
-        False, help="Use leave-one-out cross-validation (only for rare binary traits)"
-    ),
-    adjust_lanc: bool = typer.Option(True, help="Adjust single variant tests for local ancestry"),
-    impute: bool = typer.Option(
-        False,
-        help="Impute quantitative traits in step 2 (must be --no-impute for binary traits)",
-    ),
-    p_het_threshold: float = typer.Option(
-        1.0,
-        help=(
-            "Only report the heterogeneous-versus-homogeneous test when P_HET is at "
-            "most this value; set to 0 to never report it."
-        ),
-    ),
-    double_precision: bool = typer.Option(
-        False,
-        help=(
-            "Force double precision (default single precision) in JAX. This option "
-            "can be ignored if the environment variable JAX_ENABLE_X64=True is already set."
-        ),
-    ),
-    prune_blocks: bool = typer.Option(
-        True,
-        help=(
-            "Whether to sample variants in a dataset in level 0 so that n_variants (mod B) = 0. "
-            "This will improve speed with JIT compilations."
-        ),
-    ),
-    partition_phenotypes: bool = typer.Option(
-        True,
-        help=(
-            "Whether to partition output parquet files in step 2 by phenotype. If "
-            "True, output files are written to e.g. outdir/trait0/part-0_0.parquet, "
-            "With a large number of phenotypes, this can lead to very small parquet "
-            "files unless --max-rows is increased."
-        ),
-    ),
-    max_rows: int = typer.Option(
-        None,
-        help=(
-            "Max number of rows/variants per phenotype to keep in memory before writing "
-            "an output file in step 2. If unspecified, agricola will use 5000000 / len(phenotypes)"
-        ),
-    ),
-    backend: str | None = typer.Option(
-        None,
-        help=(
-            "Jax backend to use (e.g. --backend cpu or --backend cuda. Jax automatically "
-            "detects the correct backend, but this can be specified to e.g. use "
-            "cpu instead of cuda devices."
-        ),
-    ),
-    log: str | None = typer.Option(
-        None,
-        help=("Log file"),
-    ),
-    memory_mode: MemoryMode = typer.Option(
-        MemoryMode.STANDARD,
-        help="Ridge memory strategy: standard, low, or lowest.",
-    ),
-    verbose: bool = typer.Option(False),
+    ] = None,
+    backend: Backend = None,
+    log: Log = None,
+    memory_mode: MemoryModeOption = MemoryMode.STANDARD,
+    verbose: Verbose = False,
 ) -> None:
     setup_logging(log, verbose)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
-
-    import jax
-
-    if double_precision:
-        jax.config.update("jax_enable_x64", True)
-
-    import jax.numpy as jnp
-    import numpy as np
+    _set_double_precision(double_precision)
 
     from ..pipeline.step1 import step1
-    from ..pipeline.step1.cross_validation import get_cv_mask
     from ..pipeline.step2 import step2
 
     ## Catch bad impute early
@@ -616,10 +475,10 @@ def all_steps(
     pgen_datasets, _ = load_pgen_data(plink, plink_list)
     variants1 = load_variants(variant_file1)
     variants2 = load_variants(variant_file2)
-    h2_prior_arr = jnp.asarray([float(x) for x in h2_prior.split(",")])
-
-    samples, samples_psam = load_samples(plinks, samples_file)
-    Y, X, phenotypes, samples = load_pheno_and_covars(
+    h2_prior_arr = _parse_h2_priors(h2_prior)
+    Y, X, phenotypes, samples, idx_sample = _load_samples_and_traits(
+        plinks,
+        samples_file,
         pheno_file,
         covar_file,
         pheno,
@@ -628,56 +487,52 @@ def all_steps(
         covar_list,
         catcovar,
         catcovar_list,
-        samples,
     )
-    idx_sample = np.where(np.isin(samples_psam, samples))[0].astype(np.uint32)
-
-    ## Get train/test split
-    key_cv, key_step1 = jax.random.split(jax.random.key(seed))
-    train_mask, test_mask = get_cv_mask(len(Y), 5, key_cv)
 
     ## Run step 1
+    train_mask, test_mask, key_step1 = _cv_masks_and_step1_key(seed, len(Y))
     step1_predictions = step1(
-        pgen_datasets,
-        Y,
-        X,
-        phenotypes,
-        train_mask,
-        test_mask,
-        h2_prior_arr,
-        trait_type,
-        loocv,
-        block_size1,
-        idx_sample,
-        variants1,
-        level0_dir,
-        prune_blocks,
-        key_step1,
-        memory_mode.value,
+        datasets=pgen_datasets,
+        Y=Y,
+        X=X,
+        phenotypes=phenotypes,
+        train_mask=train_mask,
+        test_mask=test_mask,
+        h2_prior=h2_prior_arr,
+        trait_type=trait_type,
+        loocv=loocv,
+        B=block_size1,
+        idx_sample=idx_sample,
+        variants=variants1,
+        level0_dir=level0_dir,
+        prune_blocks=prune_blocks,
+        key=key_step1,
+        memory_mode=memory_mode.value,
     )
 
+    ## Run step 2
     step2(
-        datasets,
-        Y,
-        X,
-        step1_predictions,
-        outdir,
-        phenotypes,
-        trait_type,
-        test_type,
-        chrom,
-        block_size2,
-        min_ac,
-        idx_sample,
-        variants2,
-        adjust_lanc,
-        impute,
-        overwrite,
-        partition_phenotypes,
-        max_rows,
-        p_het_threshold,
-        min_ac_g,
-        min_ac_h,
+        datasets=datasets,
+        Y=Y,
+        X=X,
+        step1_predictions=step1_predictions,
+        outdir=outdir,
+        phenotypes=phenotypes,
+        trait_type=trait_type,
+        test_type=test_type,
+        chrom=chrom,
+        B=block_size2,
+        min_ac=min_ac,
+        idx_sample=idx_sample,
+        variants=variants2,
+        adjust_lanc=adjust_lanc,
+        impute=impute,
+        overwrite=overwrite,
+        partition_phenotype=partition_phenotypes,
+        max_rows=max_rows,
+        p_het_threshold=p_het_threshold,
+        min_ac_g=min_ac_g,
+        min_ac_h=min_ac_h,
     )
 
 
