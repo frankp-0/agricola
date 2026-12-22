@@ -4,6 +4,8 @@
 
 """Shared numerical helpers for step-2 association statistics."""
 
+from typing import NamedTuple
+
 import jax.lax as lax
 import jax.numpy as jnp
 from jax import jit, vmap
@@ -14,6 +16,35 @@ from jaxtyping import Array
 ### ─────────────────────────────────────────────────────────────
 
 DEFAULT_SCALE = jnp.array([1.0])
+
+
+class KernelResult(NamedTuple):
+    """Outputs of one step-2 test kernel.
+
+    Shapes are for a single variant and phenotype, where K is the number of ancestries.
+    The block-wise kernels add variant and phenotype axes to every field. Statistics
+    that cannot be computed (no genotype variation, or rank deficiency) are NaN.
+    """
+
+    chisq_hom: Array
+    """Homogeneous-effect chi-square statistic, ()."""
+    beta_hom: Array
+    """Homogeneous effect estimate, ()."""
+    chisq_het: Array
+    """Joint heterogeneous (ancestry-specific) chi-square statistic, ()."""
+    beta_het: Array
+    """Ancestry-specific effect estimates, (K,)."""
+    df_het: Array
+    """Degrees of freedom of `chisq_het`, ()."""
+    chisq_anc: Array
+    """Per-ancestry chi-square statistics, (K,)."""
+    chisq_diff: Array
+    """Het-vs-hom chi-square statistic, ()."""
+    df_diff: Array
+    """Degrees of freedom of `chisq_diff`, ()."""
+    converged: Array | None = None
+    """Binary traits only: whether every iterative logistic fit converged, ().
+    None for quantitative traits, which need no iterative fits."""
 
 
 def _naninf_to_0(X: Array) -> Array:
@@ -223,20 +254,22 @@ def mask_result(
     chisq_diff: Array,
     G_mask: Array,
     H_mask: Array,
-) -> tuple[Array, ...]:
-    """Apply genotype-variation masks and degrees of freedom to Wald outputs."""
+    converged: Array | None = None,
+) -> KernelResult:
+    """Apply genotype-variation masks and degrees of freedom to kernel outputs."""
     df_het = jnp.sum(G_mask)
     df_hom = jnp.sum(H_mask)
     df_diff = jnp.maximum(df_het - df_hom, 0)
-    return (
-        _masked_nan(chisq_hom, H_mask),
-        _masked_nan(beta_hom, H_mask),
-        _masked_nan(chisq_het, df_het != 0),
-        _masked_nan(beta_het, G_mask),
-        df_het,
-        _masked_nan(chisq_anc, G_mask),
-        _masked_nan(chisq_diff, df_diff > 0),
-        df_diff,
+    return KernelResult(
+        chisq_hom=_masked_nan(chisq_hom, H_mask),
+        beta_hom=_masked_nan(beta_hom, H_mask),
+        chisq_het=_masked_nan(chisq_het, df_het != 0),
+        beta_het=_masked_nan(beta_het, G_mask),
+        df_het=df_het,
+        chisq_anc=_masked_nan(chisq_anc, G_mask),
+        chisq_diff=_masked_nan(chisq_diff, df_diff > 0),
+        df_diff=df_diff,
+        converged=converged,
     )
 
 

@@ -381,7 +381,7 @@ def test_step2_skips_diff_for_unconverged_binary_first_pass(tmp_path, toy_data, 
 
     def unconverged_first_pass(*args):
         result = original_no_diff(*args)
-        return (*result[:-1], jnp.zeros_like(result[-1], dtype=bool))
+        return result._replace(converged=jnp.zeros_like(result.converged, dtype=bool))
 
     def unexpected_diff_test(*args):
         raise AssertionError("difference test ran after first-pass non-convergence")

@@ -367,76 +367,24 @@ def _step2_block(
             },
         )
 
-    log10p_het_vs_hom: np.ndarray | None = None
-    test_converged = None
+    result = test_func(*test_args)
+    # None for quantitative traits
+    test_converged = result.converged
+    chisq_diff = jnp.reshape(result.chisq_diff, (B, P))
+    df_diff = result.df_diff
+    if df_diff.ndim == 1:
+        df_diff = df_diff[:, None]
+    log10p_het_vs_hom = chi2.logsf(chisq_diff, df_diff) / np.log(10)
 
-    if test_type == TestType.WALD:
-        if trait_type == TraitType.QT:
-            (
-                chisq_hom,
-                beta_hom,
-                chisq_het,
-                beta_het,
-                df_het,
-                chisq_anc,
-                chisq_diff,
-                df_diff,
-            ) = test_func(*test_args)
-        else:
-            (
-                chisq_hom,
-                beta_hom,
-                chisq_het,
-                beta_het,
-                df_het,
-                chisq_anc,
-                chisq_diff,
-                df_diff,
-                test_converged,
-            ) = test_func(*test_args)
-        chisq_diff = jnp.reshape(chisq_diff, (B, P))
-        if df_diff.ndim == 1:
-            df_diff = df_diff[:, None]
-        log10p_het_vs_hom = chi2.logsf(chisq_diff, df_diff) / np.log(10)
-    else:
-        if trait_type == TraitType.QT:
-            (
-                chisq_hom,
-                beta_hom,
-                chisq_het,
-                beta_het,
-                df_het,
-                chisq_anc,
-                chisq_diff,
-                df_diff,
-            ) = test_func(*test_args)
-        else:
-            (
-                chisq_hom,
-                beta_hom,
-                chisq_het,
-                beta_het,
-                df_het,
-                chisq_anc,
-                chisq_diff,
-                df_diff,
-                test_converged,
-            ) = test_func(*test_args)
-        chisq_diff = jnp.reshape(chisq_diff, (B, P))
-        if df_diff.ndim == 1:
-            df_diff = df_diff[:, None]
-        log10p_het_vs_hom = chi2.logsf(chisq_diff, df_diff) / np.log(10)
-    if trait_type == TraitType.QT:
-        test_converged = None
-
-    chisq_hom = jnp.reshape(chisq_hom, (B, P))
-    beta_hom = jnp.reshape(beta_hom, (B, P))
-    beta_het = jnp.reshape(beta_het, (B, K, P))
-    chisq_anc = jnp.reshape(chisq_anc, (B, K, P))
+    chisq_hom = jnp.reshape(result.chisq_hom, (B, P))
+    beta_hom = jnp.reshape(result.beta_hom, (B, P))
+    beta_het = jnp.reshape(result.beta_het, (B, K, P))
+    chisq_anc = jnp.reshape(result.chisq_anc, (B, K, P))
+    df_het = result.df_het
     if df_het.ndim < 2:
         df_het = jnp.broadcast_to(df_het[:, None], (B, P))
     df_het = jnp.reshape(df_het, (B, P))
-    chisq_het = jnp.reshape(chisq_het, (B, P))
+    chisq_het = jnp.reshape(result.chisq_het, (B, P))
 
     log10p_anc = chi2.logsf(chisq_anc, 1) / np.log(10)
     log10p_het = chi2.logsf(chisq_het, df_het) / np.log(10)
@@ -489,14 +437,14 @@ def _step2_block(
                 impute,
             )
             diff_result = diff_func(*diff_args)
-            diff_chisq = np.asarray(diff_result[6]).reshape(-1)
-            diff_df = np.asarray(diff_result[7]).reshape(-1)
+            diff_chisq = np.asarray(diff_result.chisq_diff).reshape(-1)
+            diff_df = np.asarray(diff_result.df_diff).reshape(-1)
             log10p_het_vs_hom[variant_idx, phenotype_idx] = chi2.logsf(
                 diff_chisq, diff_df
             ) / np.log(10)
             if trait_type == TraitType.BT:
                 test_converged[variant_idx, phenotype_idx] = np.asarray(
-                    diff_result[8], dtype=bool
+                    diff_result.converged, dtype=bool
                 ).reshape(-1)
     if p_het_threshold < 1 and not selective_score_diff:
         selected = (

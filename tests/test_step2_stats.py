@@ -18,7 +18,7 @@ from agricola.statistics.binary import (
     bt_wald_lanc,
     bt_wald_nolanc,
 )
-from agricola.statistics.common import het_score, lanc_basis
+from agricola.statistics.common import KernelResult, het_score, lanc_basis
 from agricola.statistics.quantitative import (
     _qt_score_lanc,
     _qt_score_nolanc,
@@ -219,10 +219,10 @@ def test_bt_score_diff_is_scalar_for_single_phenotype(toy_bt_edge):
     score_lanc = _bt_score_lanc(*toy_bt_edge)
     score_nolanc = _bt_score_nolanc(*(toy_bt_edge[:1] + toy_bt_edge[2:]))
 
-    assert np.asarray(score_lanc[6]).shape == ()
-    assert np.asarray(score_nolanc[6]).shape == ()
-    assert np.asarray(score_lanc[8]).shape == ()
-    assert np.asarray(score_nolanc[8]).shape == ()
+    assert np.asarray(score_lanc.chisq_diff).shape == ()
+    assert np.asarray(score_nolanc.chisq_diff).shape == ()
+    assert np.asarray(score_lanc.converged).shape == ()
+    assert np.asarray(score_nolanc.converged).shape == ()
 
 
 ### ─────────────────────────────────────────────────────────────
@@ -230,8 +230,16 @@ def test_bt_score_diff_is_scalar_for_single_phenotype(toy_bt_edge):
 ### ─────────────────────────────────────────────────────────────
 
 
+def _filled_fields(result: KernelResult) -> list:
+    """Fields the kernel filled in, in field order, matching the stored `arr_<i>` fixtures.
+
+    Quantitative kernels leave `converged` unset, so their fixtures have one array fewer.
+    """
+    return [value for value in result if value is not None]
+
+
 def test_qt_lanc_score_edge(toy_qt_edge):
-    actual = _qt_score_lanc(*toy_qt_edge)
+    actual = _filled_fields(_qt_score_lanc(*toy_qt_edge))
     expected = np.load("tests/data/stats_results/qt_lanc_score_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -246,7 +254,7 @@ def test_qt_lanc_score_edge(toy_qt_edge):
 
 
 def test_qt_lanc_wald_edge(toy_qt_edge):
-    actual = _qt_wald_lanc(*toy_qt_edge)
+    actual = _filled_fields(_qt_wald_lanc(*toy_qt_edge))
     expected = np.load("tests/data/stats_results/qt_lanc_wald_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -270,7 +278,7 @@ def test_qt_lanc_wald_edge(toy_qt_edge):
 
 def test_qt_nolanc_score_edge(toy_qt_edge):
     args = toy_qt_edge[:1] + toy_qt_edge[2:]
-    actual = _qt_score_nolanc(*args)
+    actual = _filled_fields(_qt_score_nolanc(*args))
     expected = np.load("tests/data/stats_results/qt_nolanc_score_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -286,7 +294,7 @@ def test_qt_nolanc_score_edge(toy_qt_edge):
 
 def test_qt_nolanc_wald_edge(toy_qt_edge):
     args = toy_qt_edge[:1] + toy_qt_edge[2:]
-    actual = _qt_wald_nolanc(*args)
+    actual = _filled_fields(_qt_wald_nolanc(*args))
     expected = np.load("tests/data/stats_results/qt_nolanc_wald_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -309,7 +317,7 @@ def test_qt_nolanc_wald_edge(toy_qt_edge):
 
 
 def test_bt_lanc_score_edge(toy_bt_edge):
-    actual = _bt_score_lanc(*toy_bt_edge)
+    actual = _filled_fields(_bt_score_lanc(*toy_bt_edge))
     expected = np.load("tests/data/stats_results/bt_lanc_score_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -332,7 +340,7 @@ def test_bt_lanc_score_edge(toy_bt_edge):
 
 
 def test_bt_lanc_wald_edge(toy_bt_edge):
-    actual = _bt_wald_lanc(*toy_bt_edge)
+    actual = _filled_fields(_bt_wald_lanc(*toy_bt_edge))
     expected = np.load("tests/data/stats_results/bt_lanc_wald_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -348,7 +356,7 @@ def test_bt_lanc_wald_edge(toy_bt_edge):
 
 def test_bt_nolanc_score_edge(toy_bt_edge):
     args = toy_bt_edge[:1] + toy_bt_edge[2:]
-    actual = _bt_score_nolanc(*args)
+    actual = _filled_fields(_bt_score_nolanc(*args))
     expected = np.load("tests/data/stats_results/bt_nolanc_score_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -364,7 +372,7 @@ def test_bt_nolanc_score_edge(toy_bt_edge):
 
 def test_bt_nolanc_wald_edge(toy_bt_edge):
     args = toy_bt_edge[:1] + toy_bt_edge[2:]
-    actual = _bt_wald_nolanc(*args)
+    actual = _filled_fields(_bt_wald_nolanc(*args))
     expected = np.load("tests/data/stats_results/bt_nolanc_wald_edge.npz")
 
     assert len(actual) == len(expected.files)
@@ -420,9 +428,9 @@ def test_bt_nolanc_masks_genotype_variation_only_in_missing_rows():
 
     result = _bt_score_nolanc(G, Y, Q, offset, mask)
 
-    assert np.isnan(np.asarray(result[0]))
-    assert np.isnan(np.asarray(result[1]))
-    assert np.isnan(np.asarray(result[3])).all()
+    assert np.isnan(np.asarray(result.chisq_hom))
+    assert np.isnan(np.asarray(result.beta_hom))
+    assert np.isnan(np.asarray(result.beta_het)).all()
 
 
 def test_bt_nolanc_applies_allele_masks_to_fitted_designs():
@@ -442,8 +450,8 @@ def test_bt_nolanc_applies_allele_masks_to_fitted_designs():
         allele_H_mask=jnp.array(True),
     )
 
-    assert np.isfinite(np.asarray(result[3])[0])
-    assert np.isnan(np.asarray(result[3])[1])
+    assert np.isfinite(np.asarray(result.beta_het)[0])
+    assert np.isnan(np.asarray(result.beta_het)[1])
 
 
 def test_bt_lanc_joint_score_excludes_masked_ancestries():
@@ -466,8 +474,8 @@ def test_bt_lanc_joint_score_excludes_masked_ancestries():
         allele_H_mask=jnp.array(True),
     )
 
-    chisq_het = np.asarray(result[2])
-    chisq_anc = np.asarray(result[5])
+    chisq_het = np.asarray(result.chisq_het)
+    chisq_anc = np.asarray(result.chisq_anc)
     assert chisq_het == pytest.approx(chisq_anc[0])
     assert np.isnan(chisq_anc[1])
 
@@ -527,10 +535,12 @@ def test_all_statistics_kernels_exclude_masked_g_and_h_columns(test_func, uses_l
             )
         )
 
-    chisq_hom, beta_hom, chisq_het, beta_het, _, chisq_anc, *_ = test_func(*args)
+    result = test_func(*args)
 
-    assert np.isnan(np.asarray(chisq_hom)).all()
-    assert np.isnan(np.asarray(beta_hom)).all()
-    assert np.isnan(np.asarray(beta_het)[1]).all()
-    assert np.isnan(np.asarray(chisq_anc)[1]).all()
-    np.testing.assert_allclose(np.asarray(chisq_het), np.asarray(chisq_anc)[0], rtol=1e-6)
+    assert np.isnan(np.asarray(result.chisq_hom)).all()
+    assert np.isnan(np.asarray(result.beta_hom)).all()
+    assert np.isnan(np.asarray(result.beta_het)[1]).all()
+    assert np.isnan(np.asarray(result.chisq_anc)[1]).all()
+    np.testing.assert_allclose(
+        np.asarray(result.chisq_het), np.asarray(result.chisq_anc)[0], rtol=1e-6
+    )

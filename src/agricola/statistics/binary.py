@@ -13,6 +13,7 @@ from jax.scipy.special import expit
 from jaxtyping import Array
 
 from .common import (
+    KernelResult,
     adj_by_lanc,
     apply_allele_masks,
     het_score,
@@ -39,7 +40,7 @@ def _bt_score_lanc(
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
     perform_diff: bool = True,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     ## Get H and residualize all by covariates
     G, L, H = prep_lanc_geno(G, L, Q)
 
@@ -88,7 +89,7 @@ def _bt_score_lanc(
     beta_hom, chisq_hom = hom_score(UH, HtH)
     if not perform_diff:
         chisq_diff = jnp.broadcast_to(jnp.nan, chisq_hom.shape)
-        result = mask_result(
+        return mask_result(
             beta_het[:, 0],
             beta_hom,
             chisq_anc[:, 0],
@@ -97,8 +98,8 @@ def _bt_score_lanc(
             chisq_diff,
             G_mask,
             H_mask,
+            converged=converged_L,
         )
-        return (*result, converged_L)
 
     ## Fit the joint homogeneous null for the heterogeneity score test.
     X_hom = jnp.concatenate([L, H[:, None]], axis=1)
@@ -139,7 +140,7 @@ def _bt_score_lanc(
     chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2 * diff_rank)
     chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
 
-    result = mask_result(
+    return mask_result(
         beta_het[:, 0],
         beta_hom,
         chisq_anc[:, 0],
@@ -148,8 +149,8 @@ def _bt_score_lanc(
         chisq_diff,
         G_mask,
         H_mask,
+        converged=converged_L & converged_hom,
     )
-    return (*result, converged_L & converged_hom)
 
 
 def _bt_score_nolanc(
@@ -161,7 +162,7 @@ def _bt_score_nolanc(
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
     perform_diff: bool = True,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     ## Get H and residualize all by covariates
     G, H = prep_geno(G, Q)
 
@@ -188,7 +189,7 @@ def _bt_score_nolanc(
     beta_hom, chisq_hom = hom_score(UH, HtH)
     if not perform_diff:
         chisq_diff = jnp.broadcast_to(jnp.nan, chisq_hom.shape)
-        result = mask_result(
+        return mask_result(
             beta_het[:, 0],
             beta_hom,
             chisq_anc[:, 0],
@@ -197,9 +198,10 @@ def _bt_score_nolanc(
             chisq_diff,
             G_mask,
             H_mask,
+            # The offset-only null needs no iterative fit, so there is nothing to fail to
+            # converge
+            converged=jnp.asarray(True),
         )
-        # The offset-only null needs no iterative fit, so there is nothing to fail to converge
-        return (*result, jnp.asarray(True))
     H_design = H[:, None]
     H_mask = jnp.atleast_1d(H_mask)
     beta_hom_null, converged_hom = logistic_with_convergence(
@@ -222,7 +224,7 @@ def _bt_score_nolanc(
     chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2 * diff_rank)
     chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
 
-    result = mask_result(
+    return mask_result(
         beta_het[:, 0],
         beta_hom,
         chisq_anc[:, 0],
@@ -231,8 +233,8 @@ def _bt_score_nolanc(
         chisq_diff,
         G_mask,
         H_mask,
+        converged=converged_hom,
     )
-    return (*result, converged_hom)
 
 
 def _bt_wald_lanc(
@@ -244,7 +246,7 @@ def _bt_wald_lanc(
     M: Array,
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     K = G.shape[1]
 
     ## Get H and residualize all by covariates
@@ -287,7 +289,7 @@ def _bt_wald_lanc(
     l_hom = (Y * etah - softplus(etah)) * M
     chisq_diff = 2 * jnp.sum(l_het - l_hom)
 
-    result = mask_result(
+    return mask_result(
         beta_het[:K],
         beta_hom[0],
         chisq_anc,
@@ -296,8 +298,8 @@ def _bt_wald_lanc(
         chisq_diff,
         G_mask,
         H_mask,
+        converged=converged_het & converged_hom,
     )
-    return (*result, converged_het & converged_hom)
 
 
 def _bt_wald_nolanc(
@@ -308,7 +310,7 @@ def _bt_wald_nolanc(
     M: Array,
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     K = G.shape[1]
 
     ## Get H and residualize all by covariates
@@ -343,7 +345,7 @@ def _bt_wald_nolanc(
     l_hom = (Y * etah - softplus(etah)) * M
     chisq_diff = 2 * jnp.sum(l_het - l_hom)
 
-    result = mask_result(
+    return mask_result(
         beta_het[:K],
         beta_hom[0],
         chisq_anc,
@@ -352,8 +354,8 @@ def _bt_wald_nolanc(
         chisq_diff,
         G_mask,
         H_mask,
+        converged=converged_het & converged_hom,
     )
-    return (*result, converged_het & converged_hom)
 
 
 ### ─────────────────────────────────────────────────────────────

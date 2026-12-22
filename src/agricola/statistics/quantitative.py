@@ -11,6 +11,7 @@ from jax import jit, vmap
 from jaxtyping import Array
 
 from .common import (
+    KernelResult,
     adj_by_lanc,
     apply_allele_masks,
     het_score,
@@ -35,7 +36,7 @@ def _qt_score_lanc(
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
     perform_diff: bool = True,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     Y = jnp.reshape(Y, Y.shape + (1,) * (2 - Y.ndim))
 
     ## Get H and residualize all by covariates
@@ -93,7 +94,7 @@ def _qt_score_nolanc(
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
     perform_diff: bool = True,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     Y = jnp.reshape(Y, Y.shape + (1,) * (2 - Y.ndim))
 
     ## Get H and residualize all by covariates
@@ -149,7 +150,7 @@ def _qt_wald_lanc(
     N_eff: Array,
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     Y = jnp.reshape(Y, Y.shape + (1,) * (2 - Y.ndim))
 
     ## Get H and residualize all by covariates
@@ -210,7 +211,7 @@ def _qt_wald_nolanc(
     N_eff: Array,
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
-) -> tuple[Array, ...]:
+) -> KernelResult:
     Y = jnp.reshape(Y, Y.shape + (1,) * (2 - Y.ndim))
 
     ## Get H and residualize all by covariates
