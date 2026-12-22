@@ -19,7 +19,6 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 from jax import jit, vmap
-from jax.scipy.linalg import qr
 from jax.scipy.special import expit
 from jaxtyping import Array, ArrayLike
 from lanctools import LancData
@@ -29,6 +28,7 @@ from ..io.genotypes import get_geno_lanc_deconv
 from ..io.variants import get_variant_indices, group_variant_indices_by_chromosome
 from ..models.logistic import logistic_ridge_with_convergence
 from ..numerical.linear_algebra import stdize
+from ..numerical.rank import rank_aware_basis
 from ..statistics.binary import (
     bt_score_lanc,
     bt_score_lanc_no_diff,
@@ -618,15 +618,18 @@ def _step2_dataset(
                 extra_args["offset"] = offset
 
             Yc = Yc * M
-            ## Adjust covariates for per-phenotype missingness
-            Xm = X[:, :, None] - jnp.sum(X[:, :, None] * M[:, None, :], axis=0) / jnp.sum(M, axis=0)
-            Xm = Xm * M[:, None, :]
-            Q, R, _ = qr(Xm.transpose(2, 0, 1), mode="economic", pivoting=True)
-            r_diag = jnp.abs(jnp.diagonal(R, axis1=1, axis2=2))
-            rank_tol = jnp.finfo(R.dtype).eps * max(Xm.shape[1], Xm.shape[2])
-            rank_mask = r_diag > rank_tol * jnp.max(r_diag, axis=1, keepdims=True)
-            Q = Q * rank_mask[:, None, :]
-            Q = Q.transpose(1, 2, 0)
+            ## Covariate basis for each phenotype, over its observed samples
+            # Y is centered over observed samples, so the basis covers the covariates
+            # beyond the intercept: the observed-sample intercept direction is projected
+            # out first. Missingness can make covariates constant or collinear among one
+            # phenotype's observed samples; the rank rule drops them (see
+            # agricola.numerical.rank).
+            intercept = M / jnp.sqrt(jnp.sum(M, axis=0))
+            Q, _ = vmap(
+                lambda X_obs, q0: rank_aware_basis(X_obs, against=q0[:, None]),
+                in_axes=(2, 1),
+                out_axes=(2, 1),
+            )(X[:, :, None] * M[:, None, :], intercept)
 
             for block in blocks:
                 result_table = _step2_block(

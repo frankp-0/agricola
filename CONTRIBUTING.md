@@ -26,13 +26,13 @@ src/agricola/
   models/       ridge and logistic ridge solvers (internal)
   statistics/   step 2 association test kernels (internal)
   io/           genotype and local-ancestry access
-  numerical/    shared linear-algebra helpers
+  numerical/    shared linear-algebra helpers, including the rank rules (rank.py)
   types.py      shared enums (trait type, test type)
 ```
 
 Modules are layered from top to bottom as listed. `cli` calls `pipeline`; `pipeline` calls
-`validation`, `models`, `statistics` and `io`; and the bottom layers (`models`,
-`statistics`, `io`, `numerical`) import nothing else from agricola. Imports only go
+`validation`, `models`, `statistics` and `io`; `models` and `statistics` may use
+`numerical`; and `io` and `numerical` import nothing else from agricola. Imports only go
 downward. A lower layer never imports from a higher one.
 
 ## Principles
@@ -83,6 +83,9 @@ inputs and stay simple.
   changes, not bugs that were already there.
 - Keep JAX code shape-stable. Use masks instead of boolean indexing, so each block
   compiles once.
+- Decide rank deficiency (dropping collinear or constant columns) only with the helpers
+  in `numerical/rank.py`. Its module docstring explains the rule and where it is used.
+  Don't write a new tolerance inline.
 - When following an established method (regenie, Tractor), check its source and
   document any deliberate difference.
 

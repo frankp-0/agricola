@@ -12,6 +12,7 @@ from jax.numpy.linalg import solve
 from jax.scipy.special import expit
 from jaxtyping import Array
 
+from ..numerical.rank import project_out, rank_aware_basis, retains_variation
 from .common import (
     KernelResult,
     adj_by_lanc,
@@ -25,7 +26,6 @@ from .common import (
     masked_inv,
     prep_geno,
     prep_lanc_geno,
-    qr_with_rank,
 )
 
 ### ─────────────────────────────────────────────────────────────
@@ -57,24 +57,22 @@ def _bt_score_lanc(
 
     ## Use the logistic-information projection for the efficient score.
     Lw = L * W_L_sqrt[:, None]
-    Qw, Rw = jnp.linalg.qr(Lw, mode="reduced")
-    Lw_mask = jnp.abs(jnp.diagonal(Rw)) > jnp.finfo(L.dtype).eps * max(L.shape)
-    Qw = Qw * Lw_mask
+    Qw, Lw_mask = rank_aware_basis(Lw)
     inv_W_L_sqrt = jnp.where(W_L_sqrt > 0, 1.0 / W_L_sqrt, 0.0)
 
-    # Project in the logistic-information metric using a QR basis rather than
+    # Project in the logistic-information metric using an orthonormal basis rather than
     # normal equations, which avoids platform-sensitive cancellation.
     G_scale = jnp.sum((G * W_L_sqrt[:, None]) ** 2, axis=0)
     Gw = G * W_L_sqrt[:, None]
-    G = (Gw - Qw @ (Qw.T @ Gw)) * inv_W_L_sqrt[:, None]
+    G = project_out(Gw, Qw) * inv_W_L_sqrt[:, None]
     G_norm = jnp.sum((G * W_L_sqrt[:, None]) ** 2, axis=0)
-    G_mask = G_norm > jnp.finfo(G.dtype).eps * max(G.shape) * G_scale
+    G_mask = retains_variation(G_norm, G_scale)
 
     H_scale = jnp.sum((H * W_L_sqrt) ** 2)
     Hw = H * W_L_sqrt
-    H = (Hw - Qw @ (Qw.T @ Hw)) * inv_W_L_sqrt
+    H = project_out(Hw, Qw) * inv_W_L_sqrt
     H_norm = jnp.sum((H * W_L_sqrt) ** 2)
-    H_mask = H_norm > jnp.finfo(H.dtype).eps * max(H.shape) * H_scale
+    H_mask = retains_variation(H_norm, H_scale)
     G, H, G_mask, H_mask = apply_allele_masks(G, H, G_mask, H_mask, allele_G_mask, allele_H_mask)
     U = G.T @ R
     UH = H.T @ R
@@ -118,15 +116,13 @@ def _bt_score_lanc(
     mu_hom = expit(X_hom @ beta_hom_null + offset)
     R_hom = (Y - mu_hom) * M
     W_hom = jnp.sqrt(mu_hom * (1.0 - mu_hom)) * M
+    # Het-vs-hom design: ancestry-specific columns beyond the homogeneous null design,
+    # in the logistic-information metric (see agricola.numerical.rank)
     G_diff = G[:, :-1] - G[:, -1, None]
-    G_diff_w = G_diff * W_hom[:, None]
-    X_hom_w = X_hom * W_hom[:, None]
-    Q_hom, hom_rank = qr_with_rank(X_hom_w)
-    Q_hom = Q_hom * hom_rank
-    G_diff_w = G_diff_w - Q_hom @ (Q_hom.T @ G_diff_w)
-    Q_diff, diff_rank = qr_with_rank(G_diff_w)
+    Q_hom, _ = rank_aware_basis(X_hom * W_hom[:, None])
+    Q_diff, diff_rank = rank_aware_basis(G_diff * W_hom[:, None], against=Q_hom)
     score_design = Q_diff / jnp.where(W_hom[:, None] > 0, W_hom[:, None], 1)
-    chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2 * diff_rank)
+    chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2)
     chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
 
     return mask_result(
@@ -199,13 +195,13 @@ def _bt_score_nolanc(
     mu_hom = expit(H_design @ beta_hom_null + offset)
     R_hom = (Y - mu_hom) * M
     W_hom = jnp.sqrt(mu_hom * (1.0 - mu_hom)) * M
-    G_diff = G - H_design * ((G * W_hom[:, None] ** 2).T @ H / jnp.sum((H * W_hom) ** 2)).T
-    G_diff = G_diff[:, :-1]
-    G_diff_w = G_diff * W_hom[:, None]
-    Q_diff, diff_rank = qr_with_rank(G_diff_w)
+    # Het-vs-hom design: ancestry-specific columns beyond the homogeneous column, in the
+    # logistic-information metric (see agricola.numerical.rank)
+    Q_hom, _ = rank_aware_basis(H_design * W_hom[:, None])
+    Q_diff, diff_rank = rank_aware_basis(G[:, :-1] * W_hom[:, None], against=Q_hom)
     score_design = Q_diff / jnp.where(W_hom[:, None] > 0, W_hom[:, None], 1)
-    chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2 * diff_rank)
-    chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
+    chisq_diff = jnp.sum((score_design.T @ R_hom) ** 2)
+    chisq_diff = jnp.where(H_mask[0] & (jnp.sum(diff_rank) > 0), chisq_diff, jnp.nan)
 
     return mask_result(
         beta_het[:, 0],

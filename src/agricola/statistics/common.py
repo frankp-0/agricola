@@ -9,9 +9,11 @@ from typing import NamedTuple
 import jax.lax as lax
 import jax.numpy as jnp
 from jax import jit, vmap
-from jax.numpy.linalg import inv, qr, solve
+from jax.numpy.linalg import inv, solve
 from jax.scipy.special import expit
 from jaxtyping import Array
+
+from ..numerical.rank import project_out, rank_aware_basis, retains_variation
 
 ### ─────────────────────────────────────────────────────────────
 
@@ -140,30 +142,24 @@ def qr_resid(X: Array, Q: Array) -> Array:
     return X - Q @ (Q.T @ X)
 
 
-def qr_with_rank(X: Array) -> tuple[Array, Array]:
-    """Reduced QR factorization with a mask of numerically independent columns.
-
-    A column counts as independent when its |R_jj| exceeds
-    eps * max(N, K) * max_j |R_jj|, the usual relative tolerance (as in
-    `numpy.linalg.matrix_rank`). Q is returned unmasked; callers apply the mask so
-    array shapes stay fixed.
-
-    Args:
-        X: Design matrix, (N, K).
-
-    Returns:
-        Q, (N, K), and the independent-column mask, (K,) bool.
-    """
-    Q, R = qr(X, mode="reduced")
-    r_diag = jnp.abs(jnp.diagonal(R))
-    rank_tol = jnp.finfo(X.dtype).eps * max(X.shape) * jnp.max(r_diag, initial=0)
-    return Q, r_diag > rank_tol
-
-
 def _project_and_mask_collinear(
     X: Array, QL: Array, mask: Array | None = None
 ) -> tuple[Array, ...]:
-    Xl = qr_resid(X, QL)
+    """Project local ancestry out of genotype columns and drop those left without variation.
+
+    A column is kept if it retains independent variation after the projection (see
+    `agricola.numerical.rank`), measured over observed rows when `mask` is given.
+
+    Args:
+        X: Genotype columns, (N, K) or (N,).
+        QL: Rank-aware local-ancestry basis, (N, J).
+        mask: Observed-sample mask, (N,), or None to use all rows.
+
+    Returns:
+        X and its projection residual Xl, both with dropped columns zeroed, and the
+        kept-column mask, (K,) or ().
+    """
+    Xl = project_out(X, QL)
     if mask is not None:
         mask_shaped = jnp.reshape(mask, mask.shape + (1,) * (X.ndim - 1))
         Xl_norm = jnp.sum((Xl * mask_shaped) ** 2, axis=0)
@@ -171,8 +167,7 @@ def _project_and_mask_collinear(
     else:
         Xl_norm = jnp.sum(Xl**2, axis=0)
         X_norm = jnp.sum(X**2, axis=0)
-    rank_tol = jnp.finfo(X.dtype).eps * max(X.shape[0], QL.shape[1])
-    X_mask = Xl_norm > rank_tol * X_norm
+    X_mask = retains_variation(Xl_norm, X_norm)
     X_mask_shaped = jnp.reshape(X_mask, X_mask.shape + (1,) * (X.ndim - 1)).T
     Xl = Xl * X_mask_shaped
     X = X * X_mask_shaped
@@ -205,14 +200,22 @@ def prep_lanc_geno(G: Array, L: Array, Q: Array) -> tuple[Array, ...]:
 
 
 def lanc_basis(L: Array, mask: Array | None = None) -> tuple[Array, Array]:
-    """Return a fixed-width, rank-aware QR basis for local ancestry.
+    """Return a fixed-width, rank-aware orthonormal basis for local ancestry.
 
-    ``mask`` restricts rank detection to observed samples while retaining all
-    rows in the returned basis for JAX shape stability.
+    Built with `rank_aware_basis` from the observed rows only (unobserved rows are
+    zeroed), so an ancestry that is absent or redundant among observed samples is
+    dropped. Shapes stay fixed for JAX.
+
+    Args:
+        L: Local-ancestry design, (N, J).
+        mask: Observed-sample mask, (N,), or None to use all rows.
+
+    Returns:
+        QL, (N, J), with zero columns for dropped ancestries, and the kept-column
+        mask, (J,) bool.
     """
     L_for_rank = L if mask is None else L * mask[:, None]
-    QL, L_mask = qr_with_rank(L_for_rank)
-    return QL * L_mask, L_mask
+    return rank_aware_basis(L_for_rank)
 
 
 def adj_by_lanc(G: Array, H: Array, L: Array, mask: Array | None = None) -> tuple[Array, ...]:

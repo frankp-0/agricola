@@ -10,6 +10,7 @@ import jax.numpy as jnp
 from jax import jit, vmap
 from jaxtyping import Array
 
+from ..numerical.rank import rank_aware_basis
 from .common import (
     KernelResult,
     adj_by_lanc,
@@ -22,10 +23,35 @@ from .common import (
     prep_geno,
     prep_lanc_geno,
     qr_resid,
-    qr_with_rank,
 )
 
 ### ─────────────────────────────────────────────────────────────
+
+
+def _het_vs_hom_score(G: Array, H: Array, H_mask: Array, r: Array, mse_null: Array) -> Array:
+    """Score statistic for heterogeneous over homogeneous effects.
+
+    The het-vs-hom design is the ancestry-specific genotype columns beyond the span of
+    the homogeneous column H (the last ancestry column is redundant given H and the
+    others). Its basis comes from `rank_aware_basis` with H projected out, so columns
+    that H explains are dropped by the rank rule rather than tested as rounding noise.
+
+    Args:
+        G: Ancestry-specific genotype columns, adjusted for covariates (and local
+            ancestry), (N, K).
+        H: Homogeneous genotype column, adjusted the same way, (N,).
+        H_mask: Whether H is testable, ().
+        r: Null-model residuals, (N, P).
+        mse_null: Null-model residual variance, (P,).
+
+    Returns:
+        Het-vs-hom chi-square statistic, (P,). NaN when H is not testable or the design
+        has no independent column.
+    """
+    Q_hom, _ = rank_aware_basis(H[:, None])
+    Q_diff, diff_rank = rank_aware_basis(G[:, :-1], against=Q_hom)
+    chisq_diff = jnp.sum((Q_diff.T @ r) ** 2, axis=0) / mse_null
+    return jnp.where(H_mask & (jnp.sum(diff_rank) > 0), chisq_diff, jnp.nan)
 
 
 def _qt_score_lanc(
@@ -61,20 +87,13 @@ def _qt_score_lanc(
 
     ## Score test for the common homogeneous effect.
     beta_hom, chisq_hom = hom_score(H.T @ r_L, jnp.sum(Hl**2), mse_null)
-    H2 = Hl[:, None]
-    HtH = jnp.sum(H2**2)
-    G_diff = Gl - H2 * ((H2 * Gl).sum(axis=0) / HtH)
-    G_diff = G_diff[:, :-1]
     if not perform_diff:
         chisq_diff = jnp.broadcast_to(jnp.nan, chisq_hom.shape)
         return mask_result(
             beta_het, beta_hom, chisq_anc, chisq_het, chisq_hom, chisq_diff, G_mask[:, None], H_mask
         )
 
-    r_diff = r_L - H2 * (H2.T @ r_L / HtH)
-    Q_diff, diff_rank = qr_with_rank(G_diff)
-    chisq_diff = jnp.sum((Q_diff.T @ r_diff) ** 2 * diff_rank[:, None], axis=0) / mse_null
-    chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
+    chisq_diff = _het_vs_hom_score(Gl, Hl, H_mask, r_L, mse_null)
 
     return mask_result(
         beta_het, beta_hom, chisq_anc, chisq_het, chisq_hom, chisq_diff, G_mask[:, None], H_mask
@@ -112,19 +131,13 @@ def _qt_score_nolanc(
     UH = H.T @ Y
     HtH = jnp.sum(H**2)
     beta_hom, chisq_hom = hom_score(UH, HtH, mse_null)
-    H2 = H[:, None]
-    G_diff = G - H2 * ((H2 * G).sum(axis=0) / HtH)
-    G_diff = G_diff[:, :-1]
     if not perform_diff:
         chisq_diff = jnp.broadcast_to(jnp.nan, chisq_hom.shape)
         return mask_result(
             beta_het, beta_hom, chisq_anc, chisq_het, chisq_hom, chisq_diff, G_mask[:, None], H_mask
         )
 
-    r_diff = Y - H2 * (H2.T @ Y / HtH)
-    Q_diff, diff_rank = qr_with_rank(G_diff)
-    chisq_diff = jnp.sum((Q_diff.T @ r_diff) ** 2 * diff_rank[:, None], axis=0) / mse_null
-    chisq_diff = jnp.where(jnp.sum(diff_rank) > 0, chisq_diff, jnp.nan)
+    chisq_diff = _het_vs_hom_score(G, H, H_mask, Y, mse_null)
 
     return mask_result(
         beta_het, beta_hom, chisq_anc, chisq_het, chisq_hom, chisq_diff, G_mask[:, None], H_mask

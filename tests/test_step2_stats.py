@@ -18,7 +18,7 @@ from agricola.statistics.binary import (
     bt_wald_lanc,
     bt_wald_nolanc,
 )
-from agricola.statistics.common import KernelResult, het_score, lanc_basis, qr_with_rank
+from agricola.statistics.common import KernelResult, het_score, lanc_basis
 from agricola.statistics.quantitative import (
     _qt_score_lanc,
     _qt_score_nolanc,
@@ -388,6 +388,69 @@ def test_bt_nolanc_wald_edge(toy_bt_edge):
         )
 
 
+def _het_vs_hom_reference_design(G, L):
+    """Centered float64 columns for the edge fixtures, which adjust for an intercept only.
+
+    In these fixtures genotype column 0 equals ancestry column 0 and genotype column 4
+    and ancestry column 3 are zero, so the het-vs-hom design is genotype columns 1-3
+    beyond the homogeneous column and the nonzero ancestry columns.
+    """
+    G = np.asarray(G, dtype=np.float64)
+    G = G - G.mean(0)
+    L = np.asarray(L, dtype=np.float64)
+    L = L - L.mean(0)
+    return G[:, 1:4], L[:, :3], G.sum(1)
+
+
+def test_qt_het_vs_hom_score_matches_reference_on_rank_deficient_design(toy_qt_edge):
+    # Regression: a zero leading column in the het-vs-hom design used to corrupt the
+    # basis for the remaining columns (0.1437 was reported instead of 0.1035).
+    G, L, Y, Q, N_eff = toy_qt_edge
+    D, Lc, Hc = _het_vs_hom_reference_design(G, L)
+    y = np.asarray(Y[:, 0], dtype=np.float64)
+
+    def resid(A, B):
+        return A - B @ np.linalg.lstsq(B, A, rcond=None)[0]
+
+    r_L = resid(y - y.mean(), Lc)
+    mse_null = r_L @ r_L / (N_eff - Lc.shape[1])
+    U, s, _ = np.linalg.svd(resid(D, np.column_stack([Lc, Hc])), full_matrices=False)
+    U = U[:, s > 1e-8 * s.max()]
+    expected = np.sum((U.T @ r_L) ** 2) / mse_null
+
+    result = _qt_score_lanc(G, L, Y, Q, N_eff)
+
+    assert U.shape[1] == int(result.df_diff) == 2
+    np.testing.assert_allclose(np.asarray(result.chisq_diff)[0], expected, rtol=1e-4)
+
+
+def test_bt_het_vs_hom_score_matches_reference_on_rank_deficient_design(toy_bt_edge):
+    # Regression: as for quantitative traits (4.7588 was reported instead of 4.8278).
+    # Reference: float64 Newton-Raphson fit of the homogeneous null on observed samples,
+    # then the efficient score statistic for the het-vs-hom design.
+    G, L, Y, Q, offset, M = toy_bt_edge
+    D, Lc, Hc = _het_vs_hom_reference_design(G, L)
+    observed = np.asarray(M) == 1
+    X, D, y = np.column_stack([Lc, Hc])[observed], D[observed], np.asarray(Y)[observed]
+    beta = np.zeros(X.shape[1])
+    for _ in range(50):
+        mu = expit(X @ beta)
+        beta += np.linalg.solve(X.T @ ((mu * (1 - mu))[:, None] * X), X.T @ (y - mu))
+    mu = expit(X @ beta)
+    W = mu * (1 - mu)
+    score = D.T @ (y - mu)
+    WX, WD = W[:, None] * X, W[:, None] * D
+    information = D.T @ WD - WD.T @ X @ np.linalg.solve(X.T @ WX, X.T @ WD)
+    evals, evecs = np.linalg.eigh(information)
+    keep = evals > 1e-8 * evals.max()
+    expected = np.sum((evecs[:, keep].T @ score) ** 2 / evals[keep])
+
+    result = _bt_score_lanc(G, L, Y, Q, offset, M)
+
+    assert keep.sum() == int(result.df_diff) == 2
+    np.testing.assert_allclose(np.asarray(result.chisq_diff), expected, rtol=1e-4)
+
+
 def test_het_score_uses_joint_coefficients_and_variances():
     score = jnp.array([[2.0], [1.0]])
     information = jnp.array([[4.0, 1.0], [1.0, 1.0]])
@@ -401,25 +464,6 @@ def test_het_score_uses_joint_coefficients_and_variances():
     np.testing.assert_allclose(beta[:, 0], expected_beta[:, 0])
     np.testing.assert_allclose(chisq_anc[:, 0], expected_anc, rtol=1e-6)
     np.testing.assert_allclose(chisq_het, expected_het, rtol=1e-6)
-
-
-def test_qr_with_rank_matches_numpy_matrix_rank():
-    rng = np.random.default_rng(0)
-    A = rng.normal(size=(50, 3))
-    # Columns 3 and 4 are linear combinations of the first three
-    X = jnp.asarray(np.column_stack([A, A[:, 0] + A[:, 1], 2 * A[:, 2]]))
-
-    Q, rank_mask = qr_with_rank(X)
-
-    assert Q.shape == X.shape
-    assert int(rank_mask.sum()) == np.linalg.matrix_rank(np.asarray(X)) == 3
-    np.testing.assert_array_equal(np.asarray(rank_mask), [True, True, True, False, False])
-
-
-def test_qr_with_rank_all_zero_design_has_no_independent_columns():
-    _, rank_mask = qr_with_rank(jnp.zeros((10, 2)))
-
-    assert not np.asarray(rank_mask).any()
 
 
 def test_lanc_basis_uses_observed_rows_for_rank():
