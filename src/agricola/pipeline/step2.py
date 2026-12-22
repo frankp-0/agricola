@@ -22,7 +22,6 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 from jax import jit, vmap
-from jax.scipy.special import expit
 from jaxtyping import Array, ArrayLike
 from lanctools import LancData
 from scipy.stats import chi2
@@ -120,6 +119,90 @@ _BT_FUNCTIONS = {
     (TestType.SCORE, False): bt_score_nolanc,
     (TestType.WALD, False): bt_wald_nolanc,
 }
+
+
+### ─────────────────────────────────────────────────────────────
+### Chromosome setup
+### ─────────────────────────────────────────────────────────────
+#
+# Before testing a chromosome's blocks, `_step2_dataset` fits the null model they all
+# share: the outcomes conditioned on the step 1 predictions for that chromosome, the
+# covariate basis, and for binary traits the logistic offset.
+
+
+class _NullModel(NamedTuple):
+    """Null model shared by every block on one chromosome."""
+
+    Y: Array
+    """Outcomes for the test kernels, zero for unobserved samples, (N, P). Quantitative
+    traits: residuals after the step 1 predictions, centered over observed samples.
+    Binary traits: the 0/1 outcomes."""
+    Q: Array
+    """Orthonormal basis of the covariates beyond the intercept, over each phenotype's
+    observed samples, (N, C, P)."""
+    offset: Array | None
+    """Binary traits: logit offset from the covariates and the step 1 predictions,
+    (N, P). None for quantitative traits."""
+
+
+def _blocks_by_chromosome(dataset: LancData, config: Step2Config) -> dict[str, list[np.ndarray]]:
+    """Variants to test, grouped by chromosome and split into blocks of `block_size`."""
+    idx_variant = get_variant_indices(dataset, config.variants)
+    variants_by_chromosome = group_variant_indices_by_chromosome(dataset, idx_variant)
+    if config.chrom is not None:
+        chroms = [config.chrom] if config.chrom in variants_by_chromosome else []
+    else:
+        chroms = list(variants_by_chromosome)
+
+    B = config.block_size
+    return {
+        chrom: [
+            variants_by_chromosome[chrom][i : i + B]
+            for i in range(0, len(variants_by_chromosome[chrom]), B)
+        ]
+        for chrom in chroms
+    }
+
+
+def _loco_predictions(
+    step1_predictions: dict[str, np.ndarray] | None, chrom: str, Y: Array
+) -> ArrayLike:
+    """Step 1 predictions that leave out `chrom`, (N, P), or zeros without step 1."""
+    if step1_predictions is None:
+        return np.zeros(Y.shape, dtype=Y.dtype)
+    if chrom in step1_predictions.keys():
+        return step1_predictions[chrom]
+    return step1_predictions["all"]
+
+
+def _null_model(
+    Y: Array, M: Array, X: Array, loco_predictions: ArrayLike, config: Step2Config
+) -> _NullModel:
+    """Fit the null model for one chromosome, conditioning on its step 1 predictions."""
+    offset = None
+    if config.trait_type == TraitType.QT:
+        Y = Y - loco_predictions
+        Y = Y - jnp.sum(Y * M, axis=0) / jnp.sum(M, axis=0)
+    else:
+        beta_offset, _ = vmap(
+            lambda X, y, offset, train_mask, alpha: logistic_ridge_with_convergence(
+                X, y, offset, train_mask, alpha, max_iter=50, tol=1e-5
+            ),
+            in_axes=(None, 1, 1, 1, None),
+        )(X, Y, jnp.asarray(loco_predictions), M, 0)
+        offset = X @ beta_offset.T + loco_predictions
+
+    # Y is centered over observed samples, so the basis covers the covariates beyond the
+    # intercept: the observed-sample intercept direction is projected out first.
+    # Missingness can make covariates constant or collinear among one phenotype's
+    # observed samples; the rank rule drops them (see agricola.numerical.rank).
+    intercept = M / jnp.sqrt(jnp.sum(M, axis=0))
+    Q, _ = vmap(
+        lambda X_obs, q0: rank_aware_basis(X_obs, against=q0[:, None]),
+        in_axes=(2, 1),
+        out_axes=(2, 1),
+    )(X[:, :, None] * M[:, None, :], intercept)
+    return _NullModel(Y=Y * M, Q=Q, offset=offset)
 
 
 ### ─────────────────────────────────────────────────────────────
@@ -254,11 +337,10 @@ def _load_block(
     )
 
 
-def _kernel_call(
-    data: _BlockData, Y: Array, Q: Array, extra_args: dict, config: Step2Config
-) -> tuple[Callable, tuple]:
+def _kernel_call(data: _BlockData, null: _NullModel, config: Step2Config) -> tuple[Callable, tuple]:
     """Choose the test kernel for this run and assemble its positional arguments."""
-    G, L, Q_, N_eff = data.G, data.L, Q, data.N_eff
+    Y = null.Y
+    G, L, Q_, N_eff = data.G, data.L, null.Q, data.N_eff
     allele_G_mask, allele_H_mask = data.allele_G_mask, data.allele_H_mask
 
     if config.trait_type == TraitType.QT:
@@ -272,11 +354,10 @@ def _kernel_call(
             args = (G, Y, Q_, N_eff, allele_G_mask, allele_H_mask)
         return _QT_FUNCTIONS[(config.test_type, config.adjust_lanc, config.impute)], args
 
-    offset = extra_args["offset"]
     if config.adjust_lanc:
-        args = (G, L, Y, Q_, offset, data.M, allele_G_mask, allele_H_mask)
+        args = (G, L, Y, Q_, null.offset, data.M, allele_G_mask, allele_H_mask)
     else:
-        args = (G, Y, Q_, offset, data.M, allele_G_mask, allele_H_mask)
+        args = (G, Y, Q_, null.offset, data.M, allele_G_mask, allele_H_mask)
     if _uses_selected_het_vs_hom(config):
         kernel = bt_score_lanc_no_diff if config.adjust_lanc else bt_score_nolanc_no_diff
     else:
@@ -363,16 +444,11 @@ def _block_results(result: KernelResult, B: int, K: int, P: int) -> _BlockResult
 
 
 def _het_vs_hom(
-    results: _BlockResults,
-    data: _BlockData,
-    Y: Array,
-    Q: Array,
-    extra_args: dict,
-    config: Step2Config,
+    results: _BlockResults, data: _BlockData, null: _NullModel, config: Step2Config
 ) -> _BlockResults:
     """Apply --p-het-threshold: report het-vs-hom only where P_HET is at most it."""
     if _uses_selected_het_vs_hom(config):
-        return _selected_het_vs_hom(results, data, Y, Q, extra_args["offset"], config)
+        return _selected_het_vs_hom(results, data, null, config)
     if config.p_het_threshold == 1:
         return results
     B, P = results.log10p_het.shape
@@ -448,12 +524,7 @@ def _selected_diff_args(
 
 
 def _selected_het_vs_hom(
-    results: _BlockResults,
-    data: _BlockData,
-    Y: Array,
-    Q: Array,
-    offset: Array,
-    config: Step2Config,
+    results: _BlockResults, data: _BlockData, null: _NullModel, config: Step2Config
 ) -> _BlockResults:
     """Binary score test: compute het-vs-hom for the selected variants only.
 
@@ -481,9 +552,9 @@ def _selected_het_vs_hom(
             args = _selected_diff_args(
                 data.G,
                 data.L,
-                Y,
-                Q,
-                offset,
+                null.Y,
+                null.Q,
+                null.offset,
                 data.M,
                 data.allele_G_mask,
                 data.allele_H_mask,
@@ -556,13 +627,11 @@ def _results_table(
 
 def _step2_block(
     dataset: LancData,
-    Y: Array,
+    null: _NullModel,
     M: Array,
-    Q: Array,
     phenotypes: list[str],
     block: np.ndarray,
     idx_sample: Array | None,
-    extra_args: dict,
     config: Step2Config,
     debug_dump_path: str | Path | None = None,
 ) -> pa.Table:
@@ -570,15 +639,12 @@ def _step2_block(
 
     Args:
         dataset: A LancData object
-        Y: A (N, P) jax array of outcomes
+        null: The null model for this block's chromosome
         M: A (N, P) mask for missing values in the phenotypes/covariates
-        Q: A (N, C, P) jax array. Orthonormal basis of the covariates for each
-            phenotype, over its observed samples.
         phenotypes: A list of phenotype names
         block: A (B,) array of variant indices
         idx_sample: An optional numpy array with ordered indices of samples (in
             the psam file) to retain
-        extra_args: Extra inputs for binary traits (the null-model offset)
         config: Settings for this step 2 run
         debug_dump_path: If provided, write the exact arguments passed to the
             selected statistics kernel for this block to an .npz file, for
@@ -587,15 +653,15 @@ def _step2_block(
     Returns:
         The block's results, one row per reported variant and phenotype.
     """
-    P = Y.shape[1]
+    P = null.Y.shape[1]
     data = _load_block(dataset, block, idx_sample, M, P, config)
-    kernel, kernel_args = _kernel_call(data, Y, Q, extra_args, config)
+    kernel, kernel_args = _kernel_call(data, null, config)
     if debug_dump_path is not None:
         _dump_test_func_call(debug_dump_path, kernel, kernel_args, block, config)
 
     _, B, K, _ = data.G.shape
     results = _block_results(kernel(*kernel_args), B, K, P)
-    results = _het_vs_hom(results, data, Y, Q, extra_args, config)
+    results = _het_vs_hom(results, data, null, config)
     return _results_table(dataset, block, phenotypes, data, results)
 
 
@@ -628,81 +694,25 @@ def _step2_dataset(
             selected statistics kernel for only the first block processed to an
             .npz file, for troubleshooting
     """
-    idx_variant = get_variant_indices(dataset, config.variants)
+    blocks_by_chromosome = _blocks_by_chromosome(dataset, config)
+    n_blocks = sum(len(blocks) for blocks in blocks_by_chromosome.values())
 
-    variants_by_chromosome = group_variant_indices_by_chromosome(dataset, idx_variant)
-    if config.chrom is not None:
-        chroms = [config.chrom] if config.chrom in variants_by_chromosome else []
-    else:
-        chroms = list(variants_by_chromosome)
-
-    B = config.block_size
-    n_blocks = sum((len(variants_by_chromosome[c]) + B - 1) // B for c in chroms)
-
-    ## Perform step 2 for each chromosome and block
     with ProgressReporter(n_blocks, "block", logger) as pbar:
-        for chrom in chroms:
-            if step1_predictions is not None:
-                if chrom in step1_predictions.keys():
-                    step1_pred_chr = step1_predictions[chrom]
-                else:
-                    step1_pred_chr = step1_predictions["all"]
-            else:
-                step1_pred_chr = np.zeros(Y.shape, dtype=Y.dtype)
-
-            ## Get indices for this chromosome
-            idx_chrom = variants_by_chromosome[chrom]
-            ## Split into blocks
-            blocks = [idx_chrom[i : i + B] for i in range(0, len(idx_chrom), B)]
-
-            extra_args = {}
-
-            Yc = Y  # chromosome-specific Y
-            if config.trait_type == TraitType.QT:
-                Yc = Yc - step1_pred_chr
-                Yc = Yc - jnp.sum(Yc * M, axis=0) / jnp.sum(M, axis=0)
-            else:
-                beta_offset, _ = vmap(
-                    lambda X, y, offset, train_mask, alpha: logistic_ridge_with_convergence(
-                        X, y, offset, train_mask, alpha, max_iter=50, tol=1e-5
-                    ),
-                    in_axes=(None, 1, 1, 1, None),
-                )(X, Y, jnp.asarray(step1_pred_chr), M, 0)
-                offset = X @ beta_offset.T + step1_pred_chr
-                mu = expit(offset)
-                W_sqrt = jnp.sqrt(mu * (1 - mu))
-                extra_args["W_sqrt"] = W_sqrt
-                extra_args["offset"] = offset
-
-            Yc = Yc * M
-            ## Covariate basis for each phenotype, over its observed samples
-            # Y is centered over observed samples, so the basis covers the covariates
-            # beyond the intercept: the observed-sample intercept direction is projected
-            # out first. Missingness can make covariates constant or collinear among one
-            # phenotype's observed samples; the rank rule drops them (see
-            # agricola.numerical.rank).
-            intercept = M / jnp.sqrt(jnp.sum(M, axis=0))
-            Q, _ = vmap(
-                lambda X_obs, q0: rank_aware_basis(X_obs, against=q0[:, None]),
-                in_axes=(2, 1),
-                out_axes=(2, 1),
-            )(X[:, :, None] * M[:, None, :], intercept)
-
+        for chrom, blocks in blocks_by_chromosome.items():
+            loco_predictions = _loco_predictions(step1_predictions, chrom, Y)
+            null = _null_model(Y, M, X, loco_predictions, config)
             for block in blocks:
                 result_table = _step2_block(
                     dataset=dataset,
-                    Y=Yc,
+                    null=null,
                     M=M,
-                    Q=Q,
                     phenotypes=phenotypes,
                     block=block,
                     idx_sample=idx_sample,
-                    extra_args=extra_args,
                     config=config,
                     debug_dump_path=debug_dump_path,
                 )
                 debug_dump_path = None  # only dump the first block processed
-
                 writer.write(result_table)
                 pbar.update(1)
 
