@@ -4,8 +4,6 @@
 
 """Quantitative-trait step-2 association statistic kernels."""
 
-from functools import partial
-
 import jax.numpy as jnp
 from jax import jit, vmap
 from jaxtyping import Array
@@ -62,7 +60,6 @@ def _qt_score_lanc(
     N_eff: Array,
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
-    perform_diff: bool = True,
 ) -> KernelResult:
     Y = jnp.reshape(Y, Y.shape + (1,) * (2 - Y.ndim))
 
@@ -87,11 +84,6 @@ def _qt_score_lanc(
 
     ## Score test for the common homogeneous effect.
     beta_hom, chisq_hom = hom_score(H.T @ r_L, jnp.sum(Hl**2), mse_null)
-    if not perform_diff:
-        chisq_diff = jnp.broadcast_to(jnp.nan, chisq_hom.shape)
-        return mask_result(
-            beta_het, beta_hom, chisq_anc, chisq_het, chisq_hom, chisq_diff, G_mask[:, None], H_mask
-        )
 
     chisq_diff = _het_vs_hom_score(Gl, Hl, H_mask, r_L, mse_null)
 
@@ -107,7 +99,6 @@ def _qt_score_nolanc(
     N_eff: Array,
     allele_G_mask: Array | None = None,
     allele_H_mask: Array | None = None,
-    perform_diff: bool = True,
 ) -> KernelResult:
     Y = jnp.reshape(Y, Y.shape + (1,) * (2 - Y.ndim))
 
@@ -131,11 +122,6 @@ def _qt_score_nolanc(
     UH = H.T @ Y
     HtH = jnp.sum(H**2)
     beta_hom, chisq_hom = hom_score(UH, HtH, mse_null)
-    if not perform_diff:
-        chisq_diff = jnp.broadcast_to(jnp.nan, chisq_hom.shape)
-        return mask_result(
-            beta_het, beta_hom, chisq_anc, chisq_het, chisq_hom, chisq_diff, G_mask[:, None], H_mask
-        )
 
     chisq_diff = _het_vs_hom_score(G, H, H_mask, Y, mse_null)
 
@@ -267,32 +253,16 @@ def _qt_wald_nolanc(
 qt_score_lanc = make_blockwise(
     _qt_score_lanc, (1, 1, None, None, None, 0, 0), (3, 3, 1, 2, 0, 2, 1)
 )
-qt_score_lanc_no_diff = make_blockwise(
-    partial(_qt_score_lanc, perform_diff=False),
-    (1, 1, None, None, None, 0, 0),
-    (3, 3, 1, 2, 0, 2, 1),
-)
 
 qt_score_lanc_impute = jit(
     vmap(_qt_score_lanc, in_axes=(1, 1, None, None, None, 0, 0)),
 )
-qt_score_lanc_impute_no_diff = jit(
-    vmap(partial(_qt_score_lanc, perform_diff=False), in_axes=(1, 1, None, None, None, 0, 0)),
-)
 
 qt_score_nolanc = make_blockwise(_qt_score_nolanc, (1, None, None, None, 0, 0), (3, 1, 2, 0, 2, 1))
-qt_score_nolanc_no_diff = make_blockwise(
-    partial(_qt_score_nolanc, perform_diff=False),
-    (1, None, None, None, 0, 0),
-    (3, 1, 2, 0, 2, 1),
-)
 
 
 qt_score_nolanc_impute = jit(
     vmap(_qt_score_nolanc, in_axes=(1, None, None, None, 0, 0)),
-)
-qt_score_nolanc_impute_no_diff = jit(
-    vmap(partial(_qt_score_nolanc, perform_diff=False), in_axes=(1, None, None, None, 0, 0)),
 )
 
 qt_wald_lanc = make_blockwise(_qt_wald_lanc, (1, 1, None, None, None, 0, 0), (3, 3, 1, 2, 0, 2, 1))

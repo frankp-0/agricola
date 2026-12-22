@@ -40,12 +40,8 @@ from ..statistics.binary import (
 from ..statistics.quantitative import (
     qt_score_lanc,
     qt_score_lanc_impute,
-    qt_score_lanc_impute_no_diff,
-    qt_score_lanc_no_diff,
     qt_score_nolanc,
     qt_score_nolanc_impute,
-    qt_score_nolanc_impute_no_diff,
-    qt_score_nolanc_no_diff,
     qt_wald_lanc,
     qt_wald_lanc_impute,
     qt_wald_nolanc,
@@ -104,57 +100,16 @@ def _selected_diff_args(
     L: Array,
     Y: Array,
     Q: Array,
-    N_eff: Array,
-    offset: Array | None,
-    M: Array | None,
+    offset: Array,
+    M: Array,
     allele_G_mask: Array,
     allele_H_mask: Array,
     variant_idx: np.ndarray,
     phenotype_idx: int,
-    trait_type: TraitType,
     adjust_lanc: bool,
-    impute: bool,
 ) -> tuple[Array, ...]:
-    """Build single-phenotype inputs for a selected variant subset."""
+    """Build single-phenotype binary score test inputs for a selected variant subset."""
     phenotype = slice(phenotype_idx, phenotype_idx + 1)
-    if trait_type == TraitType.QT:
-        if impute:
-            if adjust_lanc:
-                return (
-                    G[:, variant_idx, :],
-                    L[:, variant_idx, :],
-                    Y[:, phenotype],
-                    Q,
-                    N_eff,
-                    allele_G_mask[variant_idx],
-                    allele_H_mask[variant_idx],
-                )
-            return (
-                G[:, variant_idx, :],
-                Y[:, phenotype],
-                Q,
-                N_eff,
-                allele_G_mask[variant_idx],
-                allele_H_mask[variant_idx],
-            )
-        if adjust_lanc:
-            return (
-                G[:, variant_idx, :, phenotype],
-                L[:, variant_idx, :, phenotype],
-                Y[:, phenotype],
-                Q[:, :, phenotype],
-                N_eff[phenotype],
-                allele_G_mask[variant_idx, :, phenotype],
-                allele_H_mask[variant_idx, phenotype],
-            )
-        return (
-            G[:, variant_idx, :, phenotype],
-            Y[:, phenotype],
-            Q[:, :, phenotype],
-            N_eff[phenotype],
-            allele_G_mask[variant_idx, :, phenotype],
-            allele_H_mask[variant_idx, phenotype],
-        )
     if adjust_lanc:
         return (
             G[:, variant_idx, :, phenotype],
@@ -341,17 +296,14 @@ def _step2_block(
             test_args = (G, Y, Q, extra_args["offset"], M, allele_G_mask, allele_H_mask)
         test_func = _BT_FUNCTIONS[(test_type, adjust_lanc)]
 
-    selective_score_diff = test_type == TestType.SCORE and p_het_threshold < 1
+    # Het-vs-hom is computed for every variant and masked by the threshold below, except
+    # for the binary score test, where it needs an extra logistic fit per variant: there
+    # it is skipped here and computed afterwards only for the selected variants.
+    selective_score_diff = (
+        trait_type == TraitType.BT and test_type == TestType.SCORE and p_het_threshold < 1
+    )
     if selective_score_diff:
-        if trait_type == TraitType.QT:
-            test_func = {
-                (True, False): qt_score_lanc_no_diff,
-                (True, True): qt_score_lanc_impute_no_diff,
-                (False, False): qt_score_nolanc_no_diff,
-                (False, True): qt_score_nolanc_impute_no_diff,
-            }[(adjust_lanc, impute)]
-        else:
-            test_func = {True: bt_score_lanc_no_diff, False: bt_score_nolanc_no_diff}[adjust_lanc]
+        test_func = {True: bt_score_lanc_no_diff, False: bt_score_nolanc_no_diff}[adjust_lanc]
 
     if debug_dump_path is not None:
         _dump_test_func_call(
@@ -395,46 +347,29 @@ def _step2_block(
             if p_het_threshold == 0
             else np.asarray(log10p_het <= np.log10(p_het_threshold))
         )
-        if trait_type == TraitType.BT and adjust_lanc:
+        if adjust_lanc:
             selected &= np.asarray(test_converged, dtype=bool)
         log10p_het_vs_hom = np.full((B, P), np.nan, dtype=log10p_het.dtype)
-        if trait_type == TraitType.BT:
-            test_converged = np.array(
-                np.broadcast_to(np.asarray(test_converged, dtype=bool), (B, P)), copy=True
-            )
-        diff_func = (
-            _QT_FUNCTIONS[(TestType.SCORE, adjust_lanc, impute)]
-            if trait_type == TraitType.QT
-            else _BT_FUNCTIONS[(TestType.SCORE, adjust_lanc)]
+        test_converged = np.array(
+            np.broadcast_to(np.asarray(test_converged, dtype=bool), (B, P)), copy=True
         )
+        diff_func = _BT_FUNCTIONS[(TestType.SCORE, adjust_lanc)]
         for phenotype_idx in range(P):
             variant_idx = np.flatnonzero(selected[:, phenotype_idx])
             if not len(variant_idx):
                 continue
-            if trait_type == TraitType.QT:
-                diff_G, diff_L, diff_Q, diff_N_eff = G_qt, L_qt, Q_qt, N_eff_qt
-                diff_offset, diff_M = None, None
-                diff_allele_G_mask, diff_allele_H_mask = allele_G_mask_qt, allele_H_mask_qt
-            else:
-                diff_G, diff_L, diff_Q = G, L, Q
-                diff_N_eff = N_eff
-                diff_offset, diff_M = extra_args["offset"], M
-                diff_allele_G_mask, diff_allele_H_mask = allele_G_mask, allele_H_mask
             diff_args = _selected_diff_args(
-                diff_G,
-                diff_L,
+                G,
+                L,
                 Y,
-                diff_Q,
-                diff_N_eff,
-                diff_offset,
-                diff_M,
-                diff_allele_G_mask,
-                diff_allele_H_mask,
+                Q,
+                extra_args["offset"],
+                M,
+                allele_G_mask,
+                allele_H_mask,
                 variant_idx,
                 phenotype_idx,
-                trait_type,
                 adjust_lanc,
-                impute,
             )
             diff_result = diff_func(*diff_args)
             diff_chisq = np.asarray(diff_result.chisq_diff).reshape(-1)
@@ -442,10 +377,9 @@ def _step2_block(
             log10p_het_vs_hom[variant_idx, phenotype_idx] = chi2.logsf(
                 diff_chisq, diff_df
             ) / np.log(10)
-            if trait_type == TraitType.BT:
-                test_converged[variant_idx, phenotype_idx] = np.asarray(
-                    diff_result.converged, dtype=bool
-                ).reshape(-1)
+            test_converged[variant_idx, phenotype_idx] = np.asarray(
+                diff_result.converged, dtype=bool
+            ).reshape(-1)
     if p_het_threshold < 1 and not selective_score_diff:
         selected = (
             jnp.zeros((B, P), dtype=bool)
