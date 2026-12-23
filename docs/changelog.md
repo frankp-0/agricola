@@ -2,6 +2,28 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.7.4] - 2026-12-22
+
+[v1.7.4]: https://github.com/frankp-0/agricola/compare/v1.7.3...v1.7.4
+
+### Fixed
+
+- With `--overwrite` (the default for the Python `step2` function), an invalid step 2
+  call, for example `--impute` with binary traits, deleted the existing output directory
+  before reporting the error. Inputs are now validated before the directory is replaced.
+- The row order of step 2 output files differed between runs of the same command. Rows
+  are now written in a reproducible order; values are unchanged.
+- `--help` examples used option names that do not exist (`--plink-prefix`,
+  `--lanc-file`), and the CLI options reference listed nonexistent `all-steps` options
+  (`--block-size0`), wrong block size defaults and was missing several options.
+
+### Changed
+
+- `--outdir` is now a required option for `step2` and `all-steps`. Omitting it used to
+  fail later with an unclear error.
+- Internal code reorganization (step 1 and step 2 are now packages of focused modules)
+  and type checking with pyright in CI. Results are unchanged.
+
 ## [v1.7.3] - 2026-12-22
 
 [v1.7.3]: https://github.com/frankp-0/agricola/compare/v1.7.2...v1.7.3
