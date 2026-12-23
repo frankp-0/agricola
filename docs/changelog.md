@@ -2,6 +2,22 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.7.5] - 2026-12-23
+
+[v1.7.5]: https://github.com/frankp-0/agricola/compare/v1.7.4...v1.7.5
+
+### Fixed
+
+- A fresh install failed in `step2` and `all-steps` with "No module named 'scipy'":
+  scipy was only installed through jax, and jax 0.12 no longer depends on it. scipy is
+  now a declared dependency.
+
+### Changed
+
+- `agricola --help` shows a one-line description of each command.
+- Internal cleanup: consistent docstrings, input validation organized by step, and a
+  smaller, documented test suite. Results are unchanged.
+
 ## [v1.7.4] - 2026-12-22
 
 [v1.7.4]: https://github.com/frankp-0/agricola/compare/v1.7.3...v1.7.4
