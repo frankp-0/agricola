@@ -14,6 +14,7 @@ __all__ = ["TestType", "TraitType", "step1", "step2"]
 
 
 def __getattr__(name: str):
+    """Import the public API on first use, so `import agricola` stays fast."""
     if name in __all__:
         api = import_module(".api", __name__)
         value = getattr(api, name)

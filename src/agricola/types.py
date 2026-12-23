@@ -8,11 +8,15 @@ from enum import Enum
 
 
 class TestType(Enum):
+    """Step 2 association test: score or Wald."""
+
     SCORE = "score"
     WALD = "wald"
 
 
 class TraitType(Enum):
+    """Trait type: quantitative (qt) or binary (bt)."""
+
     QT = "qt"
     BT = "bt"
 

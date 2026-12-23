@@ -60,12 +60,17 @@ select = [
   "B",   # flake8-bugbear (common design bugs)
   "UP",  # pyupgrade (upgrades syntax to modern Python)
   "RUF", # Ruff-specific rules
+  "D",   # pydocstyle (docstring presence and format)
 ]
 
 ignore = []
 
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
 [tool.ruff.lint.per-file-ignores]
 "src/agricola/cli/commands.py" = ["B008"]
+"tests/**" = ["D"]
 "src/agricola/cli/runtime.py" = ["W291", "W293"]
 
 [tool.ruff.format]

@@ -18,6 +18,8 @@ DEFAULT_H2_PRIORS = "0.01,0.255,0.5,0.745,0.99"
 
 
 class MemoryMode(str, Enum):
+    """Ridge memory strategy for step 1, from fastest to most memory-efficient."""
+
     STANDARD = "standard"
     LOW = "low"
     LOWEST = "lowest"

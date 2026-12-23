@@ -37,11 +37,26 @@ logger = logging.getLogger(__name__)
 
 
 def _level0_ridge(G, Y, Q, train_mask, test_mask, M, h2_prior, memory_mode: str = "standard"):
-    ## Standardize genotype block and residualize by covariates
+    """Out-of-fold ridge predictions from one block of genotypes.
+
+    Args:
+        G: Haplotype allele counts for the block, (N, B, 2).
+        Y: Phenotypes, residualized on covariates and standardized, (N, P).
+        Q: Orthonormal basis of the covariates, (N, C).
+        train_mask: Training samples of each fold, (N, K).
+        test_mask: Held-out samples of each fold, (N, K).
+        M: Total number of variants in step 1, which scales the ridge penalties.
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
+
+    Returns:
+        Standardized out-of-fold predictions for each phenotype and penalty, (N, P, A).
+    """
+    # Standardize genotype block and residualize by covariates
     G = G[:, :, 0] + G[:, :, 1]
     G = stdize(G - (Q @ (Q.T @ G)))
 
-    ## Calculate penalties based on prior heritability
+    # Calculate penalties based on prior heritability
     alphas = M * (1 - h2_prior) / h2_prior
 
     if memory_mode == "lowest":
@@ -72,21 +87,23 @@ def _level0_block(
     B: int,
     memory_mode: str = "standard",
 ) -> NDArray:
-    """Get level 0 predictions for a single block
+    """Read one block of genotypes and compute its level 0 predictions.
 
     Args:
-        dataset: A  LancData object
-        Y: A (N, P) jax array of (residualized, standardized) phenotypes
-        Q: A (N, C) jax array with the Q matrix in the QR decomposition of the covariates
-        train_mask: An (N, K) ArrayLike indicating training set status for each set k in 1, ..., K
-        test_mask: An (N, K) ArrayLike indicating test set status for each set k in 1, ..., K
-        idx_sample: An optional (N_sub,) jax array with indices of samples to include
-        block: A (B,) ndarray with indices of variants in the block
-        h2_prior: A 1D jax array of prior values for snp heritability
-        M: The total number of variants used in step 1
+        dataset: Genotype dataset.
+        Y: Phenotypes, residualized on covariates and standardized, (N, P).
+        Q: Orthonormal basis of the covariates, (N, C).
+        train_mask: Training samples of each fold, (N, K).
+        test_mask: Held-out samples of each fold, (N, K).
+        idx_sample: Rows of the .psam file to use, (N,), or None for all.
+        block: Variant indices of the block, (B,).
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        M: Total number of variants in step 1.
+        B: Full block size; only full blocks use the compiled kernel.
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
-        Z_block: A (N, P, len(h2_prior)) numpy array of predictions
+        Out-of-fold predictions for each phenotype and penalty, (N, P, A).
     """
     geno = dataset.get_geno(block)
 
@@ -106,6 +123,11 @@ def _level0_block(
     return Z_block
 
 
+### ─────────────────────────────────────────────────────────────
+### Entry point
+### ─────────────────────────────────────────────────────────────
+
+
 def level0(
     datasets: list[PgenData],
     Y: ArrayLike,
@@ -122,29 +144,28 @@ def level0(
     key: ArrayLike | None = None,
     memory_mode: str = "standard",
 ) -> dict[str, dict[str, str]]:
-    """Perform level 0 ridge regressions
+    """Fit level 0: block-wise ridge regressions, saving their predictions to disk.
 
     Args:
-        datasets: A list of LancData objects (either single object or one
-            per-chromosome)
-        Y: A (N, P) jax array of phenotypes
-        X: A (N, C) jax array of covariates (no intercept)
-        phenotypes: A list of phenotype names, ordered as the columns of Y
-        train_mask: An (N, K) ArrayLike indicating training set status for each set k in 1, ..., K
-        test_mask: An (N, K) ArrayLike indicating test set status for each set k in 1, ..., K
-        h2_prior: A 1D jax array of prior values for snp heritability
-        B: The number of variants per block
-        idx_sample: An optional (N_sub,) jax array with indices of samples to include
-        variants: A list of variant IDs to include in the analysis. If not provided,
-            all variants are used
-        level0_dir: The directory where level 0 predictions are written
-        prune_blocks: Whether to sample variants in a dataset so that n_variants
-            (mod B) = 0. This will improve speed with JIT compilations
-        key: Optional JAX PRNG key used for variant subsampling
+        datasets: Genotype datasets, one per PLINK2 fileset (e.g. one per chromosome).
+        Y: Phenotypes, (N, P). Missing values are mean-imputed.
+        X: Covariates without an intercept, (N, C), or None.
+        phenotypes: Phenotype names, in the column order of Y.
+        train_mask: Training samples of each cross-validation fold, (N, K).
+        test_mask: Held-out samples of each cross-validation fold, (N, K).
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        B: Number of variants per block.
+        idx_sample: Rows of the .psam file to use, (N,), or None for all.
+        variants: Variant IDs to use, or None for all.
+        level0_dir: Directory for the prediction files, or None for a temporary one.
+        prune_blocks: Subsample each dataset's variants to a multiple of B, so every
+            block has the same shape and compiles once.
+        key: JAX random key for the subsampling, or None for a fixed default.
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
+
     Returns:
-        level0_files: A two-level dict. The outer keys are phenotypes, the inner
-            keys are chromosomes, and the values are paths to .npy files containing
-            (N, n_blocks) level 0 predictions.
+        Paths to the saved predictions: for each phenotype, for each chromosome, a .npy
+        file with an (N, n_blocks * A) array.
     """
     (Y, X, train_mask, test_mask, h2_prior, idx_sample) = validate_level0_inputs(
         datasets, Y, X, train_mask, test_mask, h2_prior, B, idx_sample, variants
@@ -156,7 +177,7 @@ def level0(
     N, _ = Y.shape
     K = len(h2_prior)
 
-    ## Perform level 0 for each dataset
+    # Perform level 0 for each dataset
     output_dir = (
         Path(level0_dir)
         if level0_dir is not None

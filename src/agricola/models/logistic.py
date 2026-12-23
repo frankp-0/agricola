@@ -20,6 +20,7 @@ def _logistic_ridge_gradient(
     train_mask: Array,
     alpha: float | Array,
 ) -> Array:
+    """Gradient of the ridge-penalized log-likelihood over the training samples, (C,)."""
     eta = X @ beta + offset
     mu = expit(eta)
     residual = (y - mu) * train_mask
@@ -34,6 +35,7 @@ def _logistic_ridge_step(
     alpha: float | Array,
     gradient: Array,
 ) -> Array:
+    """One Newton step for ridge-penalized logistic regression, from a given gradient."""
     eta = X @ beta + offset
     mu = expit(eta)
     weights = mu * (1 - mu) * train_mask

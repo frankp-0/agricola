@@ -16,6 +16,11 @@ class PgenData:
     """Genotype and variant data backed directly by a PLINK2 fileset."""
 
     def __init__(self, plink_prefix: str):
+        """Open the .pgen and .pvar files of a PLINK2 fileset.
+
+        Args:
+            plink_prefix: Path to the fileset without extension.
+        """
         self.pgen = PgenReader(bytes(plink_prefix + ".pgen", "utf8"))
         self.pvar = PvarReader(bytes(plink_prefix + ".pvar", "utf8"))
         self.plink_prefix = plink_prefix
@@ -39,6 +44,7 @@ class PgenData:
 
 
 def _get_lanc_masks(dataset: LancData, indices: NDArray[np.uint32]) -> tuple[Array, Array]:
+    """One-hot local ancestry of each haplotype, (N, B, K) for each of the two."""
     lanc = jnp.asarray(dataset.get_lanc(indices))
     ancestries = jnp.arange(len(dataset.ancestries))
     return (

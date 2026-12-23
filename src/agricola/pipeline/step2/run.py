@@ -48,17 +48,15 @@ def _step2_block(
     """Run step 2 for a single block of variants.
 
     Args:
-        dataset: A LancData object
-        null: The null model for this block's chromosome
-        M: A (N, P) mask for missing values in the phenotypes/covariates
-        phenotypes: A list of phenotype names
-        block: A (B,) array of variant indices
-        idx_sample: An optional numpy array with ordered indices of samples (in
-            the psam file) to retain
-        config: Settings for this step 2 run
-        debug_dump_path: If provided, write the exact arguments passed to the
-            selected statistics kernel for this block to an .npz file, for
-            troubleshooting. Intended for developer use on a single block.
+        dataset: Genotype and local-ancestry dataset.
+        null: Null model for the block's chromosome.
+        M: Observed-sample mask, (N, P).
+        phenotypes: Phenotype names, in the column order of the outcomes.
+        block: Variant indices of the block, (B,).
+        idx_sample: Rows of the .psam file to use, (N,), or None for all.
+        config: Settings for this step 2 run.
+        debug_dump_path: If given, write this block's kernel inputs to this .npz file
+            for troubleshooting.
 
     Returns:
         The block's results, one row per reported variant and phenotype.
@@ -87,22 +85,21 @@ def _step2_dataset(
     config: Step2Config,
     debug_dump_path: str | Path | None = None,
 ) -> None:
-    """Run step 2 for a single dataset
+    """Run step 2 for one dataset, chromosome by chromosome and block by block.
 
     Args:
-        dataset: A LancData object
-        writer: A Parquet writer
-        Y: A (N, P) jax array of outcomes
-        M: A (N, P) mask for missing values in the phenotypes/covariates
-        step1_predictions: A dict of (N,P) pandas DataFrames containing LOCO predictions
-        X: A (N, C) jax array of covariates
-        idx_sample: An optional numpy array with ordered indices of samples (in
-            the psam file) to retain
-        phenotypes: A list of phenotype names
-        config: Settings for this step 2 run
-        debug_dump_path: If provided, write the exact arguments passed to the
-            selected statistics kernel for only the first block processed to an
-            .npz file, for troubleshooting
+        dataset: Genotype and local-ancestry dataset.
+        writer: Writer that receives each block's results.
+        Y: Phenotypes, prepared by `step2`, (N, P).
+        M: Observed-sample mask, (N, P).
+        step1_predictions: LOCO predictions as NumPy arrays by chromosome, (N, P) each,
+            or None.
+        X: Covariates with an intercept, (N, C).
+        idx_sample: Rows of the .psam file to use, (N,), or None for all.
+        phenotypes: Phenotype names, in the column order of Y.
+        config: Settings for this step 2 run.
+        debug_dump_path: If given, write the first block's kernel inputs to this .npz
+            file for troubleshooting.
     """
     blocks_by_chromosome = _blocks_by_chromosome(dataset, config)
     n_blocks = sum(len(blocks) for blocks in blocks_by_chromosome.values())
@@ -151,48 +148,42 @@ def step2(
     min_ac_h: int | None = None,
     debug_dump_path: str | Path | None = None,
 ) -> None:
-    """Perform agricola step 2
+    """Run step 2: local-ancestry-aware association tests, written as Parquet files.
 
     Args:
-        datasets: A list of LancData objects (either single object or one
-            per-chromosome)
-        Y: A (N, P) jax array of outcomes
-        X: A (N, C) jax array of covariates
-        step1_predictions: A dict with LOCO linear predictions from step 1, as returned
-            by `step1`. Keys are chromosomes (plus "all") and values are (N, P) pandas
-            DataFrames. Pass None to skip conditioning on whole-genome regression.
-        outdir: Directory for Parquet output. Results are written as
-            `outdir/{phenotype}/part-*.parquet` when `partition_phenotype` is True, or
-            as `outdir/part-*.parquet` with a `phenotype` column otherwise. An empty
+        datasets: Genotype and local-ancestry datasets, one per PLINK2 fileset (e.g. one
+            per chromosome).
+        Y: Phenotypes, (N, P). Missing values are NaN.
+        X: Covariates without an intercept, (N, C), or None.
+        step1_predictions: LOCO predictions from `step1`: (N, P) DataFrames keyed by
+            chromosome, plus "all". None skips conditioning on whole-genome regression.
+        outdir: Output directory. Results are written as
+            `outdir/{phenotype}/part-*.parquet` when `partition_phenotype` is True, or as
+            `outdir/part-*.parquet` with a `phenotype` column otherwise. An empty
             `_SUCCESS` file is written when step 2 completes.
-        phenotypes: A list of phenotype names
-        trait_type: either "qt" or "bt"
-        test_type: Either "score" or "wald"
-        B: The block size (max number of variants to read at once)
-        min_ac: legacy minimum minor allele count used for both models when the
-            model-specific thresholds are not supplied
-        min_ac_g: minimum minor allele count for ancestry-specific genotype columns.
-            Defaults to min_ac.
-        min_ac_h: minimum minor allele count for the homogeneous genotype column.
-            Defaults to min_ac.
-        idx_sample: An optional numpy array with ordered indices of samples (in
-            the psam file) to retain
-        variants: An optional list of variant IDs to retain
-        adjust_lanc: A boolean indicating whether to adjust tests for local ancestry
-        impute: Whether to impute the phenotype. Much faster, but only available
-            for qt traits. If all phenotypes are non-missing, this is ignored.
-        p_het_threshold: Only report the heterogeneous-versus-homogeneous
-            difference test for pairs with P_HET at or below this threshold.
-            Set to zero to never report the test.
-        overwrite: Whether to overwrite the outdir if it already exists
-        partition_phenotype: Whether to partition output parquet files by phenotype
-        max_rows: Max number of rows/variants per phenotype to keep in memory
-            before writing an output file. Defaults to 5000000 / len(phenotypes)
-        debug_dump_path: Developer option. If provided, write the exact
-            arguments passed to the selected statistics kernel (`test_func`) for
-            the very first variant block processed to an .npz file, for
-            troubleshooting. The file also stores the kernel's function name and
-            block-level metadata (variant indices, trait/test type, etc.).
+        phenotypes: Phenotype names, in the column order of Y.
+        trait_type: "qt" or "bt".
+        test_type: "score" or "wald".
+        chrom: Test only this chromosome, or None for all.
+        B: Maximum number of variants read and tested at once.
+        min_ac: Minimum minor allele count for both the ancestry-specific and the
+            homogeneous columns, unless min_ac_g or min_ac_h is given.
+        idx_sample: Rows of the .psam file to use, (N,), or None for all.
+        variants: Variant IDs to test, or None for all.
+        adjust_lanc: Adjust the tests for local ancestry.
+        impute: Mean-impute missing phenotypes (quantitative traits only). Much faster;
+            set automatically when no values are missing.
+        overwrite: Delete outdir first if it exists. Inputs are validated before
+            anything is deleted.
+        partition_phenotype: Write one subdirectory per phenotype.
+        max_rows: Rows per phenotype to buffer before writing a file. Defaults to
+            5000000 / number of phenotypes.
+        p_het_threshold: Report the het-vs-hom test only where P_HET is at most this
+            value; 0 never reports it and 1 always does.
+        min_ac_g: Minimum minor allele count for the ancestry-specific columns.
+        min_ac_h: Minimum minor allele count for the homogeneous column.
+        debug_dump_path: Developer option: write the first block's kernel inputs, kernel
+            name and settings to this .npz file for troubleshooting.
     """
     if not 0 <= p_het_threshold <= 1:
         raise ValueError("p_het_threshold must be in [0, 1].")
@@ -221,7 +212,7 @@ def step2(
         trait_type,
     )
 
-    ## Adjust phenotype for covariates to match step 1
+    # Adjust phenotype for covariates to match step 1
     if trait_type_enum == TraitType.QT:
         Q, _ = jnp.linalg.qr(X, mode="reduced")
         Y = stdize(Y - (Q @ (Q.T @ Y)))
@@ -243,8 +234,8 @@ def step2(
         variants=variants,
     )
 
-    ## Create writer, only once the inputs are known to be valid, so an invalid call
-    ## never deletes or replaces existing results
+    # Create writer, only once the inputs are known to be valid, so an invalid call
+    # never deletes or replaces existing results
     outdir_path = Path(outdir)
     if overwrite and outdir_path.exists():
         shutil.rmtree(outdir_path)

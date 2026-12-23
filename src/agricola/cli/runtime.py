@@ -21,6 +21,7 @@ console = Console()
 
 
 def get_version() -> str:
+    """The installed agricola version, or "unknown" when not installed."""
     try:
         return version("agricola")
     except PackageNotFoundError:
@@ -28,6 +29,7 @@ def get_version() -> str:
 
 
 def print_welcome() -> None:
+    """Print the agricola banner with its version."""
     console.print(
         f"[bold]agricola[/bold] v{get_version()}\n"
         "[dim]Run --help to see available commands.[/dim]\n"
@@ -35,6 +37,12 @@ def print_welcome() -> None:
 
 
 def setup_logging(log_file: str | None, verbose: bool = False) -> None:
+    """Send log messages to the console and, optionally, to a log file.
+
+    Args:
+        log_file: Log file path, replaced if it exists, or None for console only.
+        verbose: Log debug messages with timestamps and source locations.
+    """
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.DEBUG if verbose else logging.INFO)
     log_format = (
@@ -56,6 +64,12 @@ def setup_logging(log_file: str | None, verbose: bool = False) -> None:
 
 
 def report_devices(backend: str | None = None):
+    """Select the JAX backend and log the backend and devices in use.
+
+    Args:
+        backend: JAX backend to use (e.g. "cpu"), or None for JAX's default. Falls back
+            to the default, with a warning, if the backend is not available.
+    """
     import jax
 
     if backend is not None:

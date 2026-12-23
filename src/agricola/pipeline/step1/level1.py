@@ -38,7 +38,7 @@ from ..progress import ProgressReporter
 logger = logging.getLogger(__name__)
 
 ### ─────────────────────────────────────────────────────────────
-### Computation
+### Helpers
 ### ─────────────────────────────────────────────────────────────
 
 
@@ -60,17 +60,17 @@ def _bt_cv_loglik(
     offset: Array | NDArray,
     observed: Array | NDArray | None = None,
 ) -> NDArray:
-    """Bernoulli log-likelihood of out-of-fold predictions for each penalty
+    """Bernoulli log-likelihood of out-of-fold predictions, for each penalty.
 
     Args:
-        Y: A (N,) array of binary phenotypes
-        eta: An (N, A) array of out-of-fold linear predictions, one column per penalty
-        offset: A (N,) array of offsets from the covariate model
-        observed: An optional (N,) mask of samples with an observed phenotype. Samples
-            with a missing phenotype do not contribute to the log-likelihood.
+        Y: Binary phenotype, (N,).
+        eta: Out-of-fold linear predictions, one column per penalty, (N, A).
+        offset: Offset from the covariate model, (N,).
+        observed: Samples with an observed phenotype, (N,), or None for all. Samples
+            with a missing phenotype do not contribute.
 
     Returns:
-        An (A,) numpy array with the log-likelihood for each penalty
+        The log-likelihood for each penalty, (A,).
     """
     logit = eta + offset[:, None]
     loglik_i = Y[:, None] * logit - softplus(logit)
@@ -151,18 +151,20 @@ def _ridge_cv_qt(
     n_blocks: list[int],
     memory_mode: str = "standard",
 ) -> tuple[Array | NDArray, NDArray]:
-    """Get level 1 LOCO predictions for a quantitative trait
+    """Level 1 ridge regression with K-fold cross-validation, for a quantitative trait.
 
     Args:
-        Z: A (N, N_blocks) jax array of level 0 predictions
-        Y: A (N,) jax array of phenotypes
-        train_mask: A (N, K) jax array indicating training set status for each set k in 1, ..., K
-        test_mask: A (N, K) jax array indicating test set status for each set k in 1, ..., K
-        h2_prior: A 1D jax array of prior values for snp heritability
-        n_blocks: A list with number of blocks for each chromosome
+        Z: Level 0 predictions, all chromosomes' blocks side by side, (N, B).
+        Y: Phenotype, (N,).
+        train_mask: Training samples of each fold, (N, K).
+        test_mask: Held-out samples of each fold, (N, K).
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        n_blocks: Number of level 0 columns from each chromosome, in column order.
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
-        eta_loco: An (N, C) numpy array of LOCO level 1 predictions
+        The LOCO predictions, (N, C), and the whole-genome prediction, (N,), for the
+        penalty chosen by cross-validation.
     """
     _, B = Z.shape
     alphas = _ridge_penalties(h2_prior, B)
@@ -176,7 +178,7 @@ def _ridge_cv_qt(
     beta = fit_ridge(Z, Y[:, None], train_mask, alphas)[:, :, :, 0]  # AKB
     eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), test_mask)
 
-    ## Choose the penalty with the smallest cross-validation error
+    # Choose the penalty with the smallest cross-validation error
     eta_all = np.sum(eta, axis=2)
     cv_errors = np.sum((np.asarray(Y)[:, None] - eta_all) ** 2, axis=0)
     return _loco_predictions(eta, eta_all, np.argmin(cv_errors))
@@ -193,24 +195,27 @@ def _ridge_cv_bt(
     n_blocks: list[int],
     memory_mode: str = "standard",
 ) -> tuple[Array | NDArray, NDArray]:
-    """Get level 1 LOCO predictions for a single binary trait
+    """Level 1 logistic ridge regression with K-fold cross-validation, for a binary trait.
 
     Args:
-        Z: A (N, N_blocks) jax array of level 0 predictions
-        Y: A (N,) jax array of phenotypes
-        train_mask: A (N, K) jax array indicating training set status for each set k in 1, ..., K
-        test_mask: A (N, K) jax array indicating test set status for each set k in 1, ..., K
-        offset: A (N,) jax array of offsets from covariate model
-        observed: A (N,) mask of samples with an observed phenotype. Samples with a
-            missing phenotype are excluded from fitting and from the CV criterion, but
-            still receive predictions.
-        h2_prior: A 1D jax array of prior values for snp heritability
-        n_blocks: A list with number of blocks for each chromosome
+        Z: Level 0 predictions, all chromosomes' blocks side by side, (N, B).
+        Y: Phenotype, (N,).
+        train_mask: Training samples of each fold, (N, K).
+        test_mask: Held-out samples of each fold, (N, K).
+        offset: Offset from the covariate model, (N,).
+        observed: Samples with an observed phenotype, (N,). Samples with a missing
+            phenotype are excluded from fitting and from the CV criterion, but still
+            receive predictions.
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        n_blocks: Number of level 0 columns from each chromosome, in column order.
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
-        eta_loco: An (N, C) numpy array of LOCO level 1 predictions (linear predictor)
+        The LOCO predictions, (N, C), and the whole-genome prediction, (N,), for the
+        penalty chosen by cross-validation.
+        Both are on the linear predictor (logit) scale.
     """
-    ## Exclude samples with a missing phenotype from fitting
+    # Exclude samples with a missing phenotype from fitting
     train_mask = train_mask * observed[:, None]
 
     _, B = Z.shape
@@ -224,7 +229,7 @@ def _ridge_cv_bt(
         beta = _fit_logistic_ridge(Z, Y, offset, train_mask, alphas)  # AKB
     eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), test_mask)
 
-    ## Choose the penalty with the largest cross-validation log-likelihood
+    # Choose the penalty with the largest cross-validation log-likelihood
     eta_all = np.sum(eta, axis=2)
     return _loco_predictions(eta, eta_all, np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed)))
 
@@ -238,20 +243,23 @@ def _ridge_loocv_bt(
     n_blocks: list[int],
     memory_mode: str = "standard",
 ) -> tuple[Array | NDArray, NDArray]:
-    """Get level 1 LOCO LOOCV predictions for a single binary trait
+    """Level 1 logistic ridge regression with leave-one-out CV, for a binary trait.
 
     Args:
-        Z: A (N, N_blocks) jax array of level 0 predictions
-        Y: A (N,) jax array of phenotypes
-        offset: A (N,) jax array of offsets from covariate model
-        observed: A (N,) mask of samples with an observed phenotype. Samples with a
-            missing phenotype are excluded from fitting and from the CV criterion, but
-            still receive predictions.
-        h2_prior: A 1D jax array of prior values for snp heritability
-        n_blocks: A list with number of blocks for each chromosome
+        Z: Level 0 predictions, all chromosomes' blocks side by side, (N, B).
+        Y: Phenotype, (N,).
+        offset: Offset from the covariate model, (N,).
+        observed: Samples with an observed phenotype, (N,). Samples with a missing
+            phenotype are excluded from fitting and from the CV criterion, but still
+            receive predictions.
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        n_blocks: Number of level 0 columns from each chromosome, in column order.
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
-        An (N, C) numpy array of LOCO level 1 predictions (linear predictor)
+        The LOCO predictions, (N, C), and the whole-genome prediction, (N,), for the
+        penalty chosen by leave-one-out cross-validation.
+        Both are on the linear predictor (logit) scale.
     """
     _, B = Z.shape
     alphas = _ridge_penalties(h2_prior, B)
@@ -269,13 +277,13 @@ def _ridge_loocv_bt(
     )
     eta = jnp.moveaxis(eta, (0, 1, 2), (1, 0, 2))
 
-    ## Choose the penalty with the largest leave-one-out log-likelihood
+    # Choose the penalty with the largest leave-one-out log-likelihood
     eta_all = np.sum(eta, axis=2)
     return _loco_predictions(eta, eta_all, np.argmax(_bt_cv_loglik(Y, eta_all, offset, observed)))
 
 
 ### ─────────────────────────────────────────────────────────────
-### Public-facing
+### Entry point
 ### ─────────────────────────────────────────────────────────────
 
 
@@ -291,37 +299,36 @@ def level1(
     loocv: bool = False,
     memory_mode: str = "standard",
 ) -> dict[str, DataFrame]:
-    """Perform level 1 ridge regressions
+    """Fit level 1: combine the level 0 predictions into LOCO predictions per phenotype.
 
     Args:
-        level0_files: A two-level dict. The outer keys are phenotypes, the inner
-            keys are chromosomes, and the values are paths to .npy files containing
-            (N, n_blocks) level 0 predictions.
-        Y: A (N, P) ArrayLike of phenotypes
-        X: An optional (N, C) ArrayLike of covariates (no intercept)
-        phenotypes: A list of phenotype names, ordered as the columns of Y
-        train_mask: An (N, K) ArrayLike indicating training set status for each set k in 1, ..., K
-        test_mask: An (N, K) ArrayLike indicating test set status for each set k in 1, ..., K
-        h2_prior: A 1D ArrayLike of prior values for snp heritability
-        trait_type: Either "qt" or "bt"
-        loocv: A boolean indicating whether to perform LOOCV instead of standard
-            cross validation. Ignored for trait_type="qt".
+        level0_files: Paths to the level 0 predictions, as returned by `level0`.
+        Y: Phenotypes, (N, P). Missing values are excluded from binary-trait fits.
+        X: Covariates without an intercept, (N, C), or None.
+        phenotypes: Phenotype names, in the column order of Y.
+        train_mask: Training samples of each fold, (N, K).
+        test_mask: Held-out samples of each fold, (N, K).
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        trait_type: "qt" or "bt".
+        loocv: Use leave-one-out instead of K-fold cross-validation (binary traits
+            only; ignored for quantitative traits).
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
-        A dict where keys are chromosomes and values are (N, P) pandas DataFrames
-            of level 1 predictions
+        Leave-one-chromosome-out predictions: for each chromosome, an (N, P) DataFrame of
+        predictions from all other chromosomes, plus "all" for the whole genome.
     """
-    ## Record missing phenotypes before validation mean-imputes them
+    # Record missing phenotypes before validation mean-imputes them
     observed_all = (~jnp.isnan(jnp.asarray(Y, dtype=float))).astype(float)
 
-    ## Validate inputs
+    # Validate inputs
     Y, X, train_mask, test_mask, h2_prior, trait = validate_level1_inputs(
         Y, X, phenotypes, train_mask, test_mask, h2_prior, trait_type
     )
     N, P = Y.shape
     C = len(level0_files[phenotypes[0]])
 
-    ## Standardize Y if QT
+    # Standardize Y if QT
     if trait == TraitType.QT:
         Q, _ = jnp.linalg.qr(X, mode="reduced")
         Y = stdize(Y - (Q @ (Q.T @ Y)))

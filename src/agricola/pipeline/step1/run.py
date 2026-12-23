@@ -39,32 +39,32 @@ def step1(
     key: ArrayLike | None = None,
     memory_mode: str = "standard",
 ) -> dict[str, DataFrame]:
-    """Perform agricola step 1
+    """Run step 1: whole-genome regression producing LOCO predictions.
 
     Args:
-        datasets: A list of PgenData objects (either single object or one
-            per-chromosome)
-        Y: A (N, P) jax array of phenotypes
-        X: A (N, C) jax array of covariates (no intercept)
-        phenotypes: A list of phenotype names, ordered as the columns of Y
-        train_mask: A (N, K) jax array indicating training set status for each set k in 1, ..., K
-        test_mask: A (N, K) jax array indicating test set status for each set k in 1, ..., K
-        h2_prior: A 1D jax array of prior values for snp heritability
-        trait_type: Either "qt" or "bt"
-        loocv: A boolean indicating whether to perform LOOCV instead of standard
-            cross validation. Ignored for trait_type="qt".
-        B: The number of variants per block
-        idx_sample: An optional (N_sub,) jax array with indices of samples to include
-        variants: A list of variant IDs to include in the analysis. If not provided,
-            all variants are used
-        level0_dir: The directory where level 0 predictions are written
-        prune_blocks: Whether to sample variants in a dataset in level 0 so that
-            n_variants (mod B) = 0. This will improve speed with JIT compilations
-        key: Optional JAX PRNG key used for level 0 variant subsampling
+        datasets: Genotype datasets, one per PLINK2 fileset (e.g. one per chromosome).
+        Y: Phenotypes, (N, P). Missing values are mean-imputed.
+        X: Covariates without an intercept, (N, C), or None.
+        phenotypes: Phenotype names, in the column order of Y.
+        train_mask: Training samples of each cross-validation fold, (N, K).
+        test_mask: Held-out samples of each cross-validation fold, (N, K).
+        h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
+        trait_type: "qt" or "bt".
+        loocv: Use leave-one-out instead of K-fold cross-validation in level 1 (binary
+            traits only; ignored for quantitative traits).
+        B: Number of variants per level 0 block.
+        idx_sample: Rows of the .psam file to use, (N,), or None for all.
+        variants: Variant IDs to use, or None for all.
+        level0_dir: Directory for the level 0 prediction files, or None for a temporary
+            one that is deleted afterwards.
+        prune_blocks: Subsample each dataset's variants to a multiple of B, so every
+            level 0 block has the same shape and compiles once.
+        key: JAX random key for the level 0 subsampling, or None for a fixed default.
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
-        A dict where keys are chromosomes and values are (N, P) pandas DataFrames
-            of level 1 predictions
+        Leave-one-chromosome-out predictions: for each chromosome, an (N, P) DataFrame of
+        predictions from all other chromosomes, plus "all" for the whole genome.
     """
     directory_context = (
         tempfile.TemporaryDirectory() if level0_dir is None else nullcontext(level0_dir)

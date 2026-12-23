@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 
 def load_variants(path: str | None) -> list[str] | None:
+    """Variant IDs listed one per line in a file, or None if no file is given."""
     if path is None:
         return None
     with Path(path).open() as file:
@@ -27,6 +28,11 @@ def load_variants(path: str | None) -> list[str] | None:
 
 
 def _read_psam(path: str | Path) -> DataFrame:
+    """Read a PLINK2 .psam file, with or without a header line.
+
+    Raises:
+        ValueError: If there is no IID column or IIDs are duplicated.
+    """
     import pandas as pd
 
     with Path(path).open() as file:
@@ -53,6 +59,15 @@ def _read_psam(path: str | Path) -> DataFrame:
 
 
 def load_samples(plinks: list[str], samples_file: str | None) -> tuple[list[str], list[str]]:
+    """Read the sample IDs of the genotype files and the subset to analyze.
+
+    Args:
+        plinks: PLINK2 file prefixes; samples are read from the first one's .psam file.
+        samples_file: File with sample IDs to keep, one per line, or None to keep all.
+
+    Returns:
+        The kept sample IDs and all sample IDs, both in .psam order.
+    """
     df_psam = _read_psam(plinks[0] + ".psam")
     samples_psam = df_psam["IID"].astype(str).to_list()
     if samples_file is not None:
@@ -65,6 +80,12 @@ def load_samples(plinks: list[str], samples_file: str | None) -> tuple[list[str]
 
 
 def _read_pheno_covar(path: str | Path) -> DataFrame:
+    """Read a phenotype or covariate file, with or without a header line.
+
+    Raises:
+        ValueError: If the file has no value columns or no IID column, or IIDs are
+            duplicated.
+    """
     import pandas as pd
 
     with Path(path).open() as file:
@@ -91,6 +112,7 @@ def _read_pheno_covar(path: str | Path) -> DataFrame:
 
 
 def _check_unique_iids(df: DataFrame, path: str | Path) -> None:
+    """Raise ValueError naming the file if any IID appears more than once."""
     duplicated = df["IID"].astype(str).duplicated(keep=False)
     if duplicated.any():
         examples = sorted(set(df.loc[duplicated, "IID"].astype(str)))[:5]
@@ -108,6 +130,26 @@ def load_pheno_and_covars(
     catcovar_list: str | None,
     samples_sub: list[str],
 ) -> tuple[Array, Array | None, list[str], list[str]]:
+    """Load phenotypes and covariates for the samples present in all input files.
+
+    Categorical covariates are one-hot encoded without their first level. Samples with
+    a missing covariate are dropped; missing phenotype values are kept as NaN.
+
+    Args:
+        pheno_file: Phenotype file.
+        covar_file: Covariate file, or None for no covariates.
+        pheno: Phenotypes to use, or None for all (alternative to pheno_list).
+        pheno_list: File with phenotypes to use, one per line.
+        covar: Covariates to use, or None for all (alternative to covar_list).
+        covar_list: File with covariates to use, one per line.
+        catcovar: Categorical covariates, a subset of the covariates.
+        catcovar_list: File with categorical covariates, one per line.
+        samples_sub: Sample IDs to consider, in .psam order.
+
+    Returns:
+        Phenotypes Y, (N, P), covariates X, (N, C) or None, the phenotype names, and the
+        sample IDs kept, in .psam order.
+    """
     import jax.numpy as jnp
     import pandas as pd
 
@@ -196,6 +238,19 @@ def load_lanc_data(
     lanc_list: str | None,
     ancestries: list[str] | None,
 ) -> tuple[list[LancData], list[str], list[str]]:
+    """Open matching PLINK2 and .lanc files as local-ancestry datasets.
+
+    Args:
+        plink_prefix: PLINK2 file prefixes (alternative to plink_list).
+        plink_list: File with PLINK2 prefixes, one per line.
+        lanc_file: .lanc files, in the same order as the PLINK2 files (alternative to
+            lanc_list).
+        lanc_list: File with .lanc file paths, one per line.
+        ancestries: Ancestry names in .lanc order, or None for the names in the files.
+
+    Returns:
+        The datasets, the PLINK2 prefixes and the .lanc paths.
+    """
     from lanctools import LancData
 
     if plink_prefix and plink_list:
@@ -238,7 +293,15 @@ def load_pgen_data(
     plink_prefix: list[str] | None,
     plink_list: str | None,
 ) -> tuple[list[PgenData], list[str]]:
-    """Load PLINK2 genotype readers without requiring local ancestry files."""
+    """Open PLINK2 genotype readers, without local ancestry.
+
+    Args:
+        plink_prefix: PLINK2 file prefixes (alternative to plink_list).
+        plink_list: File with PLINK2 prefixes, one per line.
+
+    Returns:
+        The genotype readers and the PLINK2 prefixes.
+    """
     if plink_prefix and plink_list:
         raise typer.BadParameter("Specify either --plink OR --plink-list, not both")
     if plink_prefix is None:

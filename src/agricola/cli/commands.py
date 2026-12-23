@@ -159,6 +159,7 @@ def main(
         is_eager=True,
     ),
 ) -> None:
+    """Show the welcome banner, or the version with --version."""
     if version_flag:
         typer.echo(f"agricola {get_version()}")
         raise typer.Exit()
@@ -199,6 +200,7 @@ def step1(
     memory_mode: MemoryModeOption = MemoryMode.STANDARD,
     verbose: Verbose = False,
 ) -> None:
+    """Run step 1: whole-genome regression, writing LOCO predictions to {output}.pkl."""
     setup_logging(log, verbose)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
@@ -206,7 +208,7 @@ def step1(
 
     from ..pipeline.step1 import step1
 
-    ## Load data
+    # Load data
     datasets, plinks = load_pgen_data(plink, plink_list)
     variants = load_variants(variant_file)
     h2_prior_arr = _parse_h2_priors(h2_prior)
@@ -224,7 +226,7 @@ def step1(
     )
     logger.info("Datasets loaded")
 
-    ## Run step 1
+    # Run step 1
     train_mask, test_mask, key_step1 = _cv_masks_and_step1_key(seed, len(Y))
     step1_predictions = step1(
         datasets=datasets,
@@ -248,7 +250,7 @@ def step1(
     for _, i in enumerate(step1_predictions):
         step1_predictions[i].index = samples
 
-    ## Write predictions
+    # Write predictions
     with open(output + ".pkl", "wb") as f:
         pickle.dump(step1_predictions, f)
 
@@ -308,6 +310,7 @@ def step2(
     log: Log = None,
     verbose: Verbose = False,
 ) -> None:
+    """Run step 2: local-ancestry-aware association tests, written to --outdir."""
     setup_logging(log, verbose)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
@@ -315,7 +318,7 @@ def step2(
 
     from ..pipeline.step2 import step2
 
-    ## Load data
+    # Load data
     ancestries_list = list_from_csv(ancestries)
     lanc_datasets, plinks, _ = load_lanc_data(plink, plink_list, lanc, lanc_list, ancestries_list)
     variants = load_variants(variant_file)
@@ -332,7 +335,7 @@ def step2(
         catcovar_list,
     )
 
-    ## Load step1 predictions
+    # Load step1 predictions
     if step1_prefix is not None:
         with open(step1_prefix + ".pkl", "rb") as file:
             step1_predictions = pickle.load(file)
@@ -345,7 +348,7 @@ def step2(
             "whole-genome regression.\n"
         )
 
-    ## Run step 2
+    # Run step 2
     step2(
         datasets=lanc_datasets,
         Y=Y,
@@ -421,6 +424,7 @@ def all_steps(
     memory_mode: MemoryModeOption = MemoryMode.STANDARD,
     verbose: Verbose = False,
 ) -> None:
+    """Run step 1 and step 2 in one go, without writing the step 1 predictions."""
     setup_logging(log, verbose)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
@@ -429,11 +433,11 @@ def all_steps(
     from ..pipeline.step1 import step1
     from ..pipeline.step2 import step2
 
-    ## Catch bad impute early
+    # Catch bad impute early
     if trait_type == "bt" and impute:
         raise typer.BadParameter("Binary traits must use --no-impute")
 
-    ## Load data
+    # Load data
     ancestries_list = list_from_csv(ancestries)
     datasets, plinks, _ = load_lanc_data(plink, plink_list, lanc, lanc_list, ancestries_list)
     pgen_datasets, _ = load_pgen_data(plink, plink_list)
@@ -453,7 +457,7 @@ def all_steps(
         catcovar_list,
     )
 
-    ## Run step 1
+    # Run step 1
     train_mask, test_mask, key_step1 = _cv_masks_and_step1_key(seed, len(Y))
     step1_predictions = step1(
         datasets=pgen_datasets,
@@ -474,7 +478,7 @@ def all_steps(
         memory_mode=memory_mode.value,
     )
 
-    ## Run step 2
+    # Run step 2
     step2(
         datasets=datasets,
         Y=Y,
@@ -501,6 +505,7 @@ def all_steps(
 
 
 def main_entry() -> None:
+    """Console entry point: run the CLI and print errors without a traceback."""
     try:
         app()
     except Exception as exc:

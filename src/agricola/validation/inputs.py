@@ -18,6 +18,7 @@ from ..types import TestType, TraitType
 
 
 def _validate_datasets(datasets: Sequence[PgenData | LancData], dataset_type: type) -> None:
+    """Raise TypeError unless datasets is a list or tuple of `dataset_type` objects."""
     if not isinstance(datasets, (list, tuple)):
         raise TypeError(f"datasets must be a list of {dataset_type.__name__}, got {type(datasets)}")
     for i, ds in enumerate(datasets):
@@ -26,6 +27,11 @@ def _validate_datasets(datasets: Sequence[PgenData | LancData], dataset_type: ty
 
 
 def _prepare_y(Y: ArrayLike) -> tuple[Array, int]:
+    """Check that Y is 2D and mean-impute its missing values.
+
+    Returns:
+        Y with NaNs replaced by column means, (N, P), and N.
+    """
     Y = jnp.asarray(Y)
     if Y.ndim != 2:
         raise ValueError(f"Y must be 2D (N, P), got shape {Y.shape}")
@@ -34,6 +40,12 @@ def _prepare_y(Y: ArrayLike) -> tuple[Array, int]:
 
 
 def _prepare_x(X: ArrayLike | None, N: int) -> Array:
+    """Add an intercept to the covariates, standardize them and check their rank.
+
+    Returns:
+        Standardized covariates with an intercept column first, (N, C + 1), or just the
+        intercept, (N, 1), when X is None.
+    """
     if X is None:
         X = jnp.ones((N, 1), dtype=float)
     else:
@@ -49,6 +61,7 @@ def _prepare_x(X: ArrayLike | None, N: int) -> Array:
 
 
 def _prepare_masks(train_mask: ArrayLike, test_mask: ArrayLike, N: int):
+    """Check that the cross-validation masks are (N, K) with matching shapes."""
     if train_mask is not None:
         train_mask = jnp.asarray(train_mask)
     if test_mask is not None:
@@ -62,6 +75,7 @@ def _prepare_masks(train_mask: ArrayLike, test_mask: ArrayLike, N: int):
 
 
 def _prepare_h2(h2_prior: ArrayLike) -> Array:
+    """Check that the heritability priors are a 1D array of values in (0, 1)."""
     h2_prior = jnp.asarray(h2_prior)
     if h2_prior.ndim != 1:
         raise ValueError(f"h2_prior must be 1D, got shape {h2_prior.shape}")
@@ -71,11 +85,13 @@ def _prepare_h2(h2_prior: ArrayLike) -> Array:
 
 
 def _validate_b(B: int) -> None:
+    """Raise ValueError unless the block size is a positive integer."""
     if not isinstance(B, int) or B <= 0:
         raise ValueError(f"B must be a positive integer, got {B}")
 
 
 def _validate_variants(variants: list[str] | None) -> None:
+    """Raise TypeError unless variants is None or a list of variant ID strings."""
     if variants is not None and (
         not isinstance(variants, (list, tuple)) or not all(isinstance(v, str) for v in variants)
     ):
@@ -83,6 +99,7 @@ def _validate_variants(variants: list[str] | None) -> None:
 
 
 def _prepare_idx_sample(idx_sample: ArrayLike | None, N_pgen: int) -> Array | None:
+    """Check that the sample indices are 1D uint32 indices into the .psam file."""
     if idx_sample is None:
         return None
     idx_sample = jnp.asarray(idx_sample)
@@ -115,28 +132,20 @@ def validate_level0_inputs(
     idx_sample: ArrayLike | None = None,
     variants: list[str] | None = None,
 ) -> tuple[Array, Array, Array, Array, Array, Array | None]:
-    """Validate input data for level0"""
-    ## genotype/lanc data
+    """Validate and prepare the inputs of level 0.
+
+    Returns:
+        Y with missing values mean-imputed, the prepared covariates (see `_prepare_x`),
+        the cross-validation masks, the heritability priors and the sample indices.
+    """
     _validate_datasets(datasets, PgenData)
-
-    ## Y
     Y, N = _prepare_y(Y)
-
-    ## X
     X = _prepare_x(X, N)
 
     train_mask, test_mask = _prepare_masks(train_mask, test_mask, N)
-
-    ## H2
     h2_prior = _prepare_h2(h2_prior)
-
-    ## B
     _validate_b(B)
-
-    ## variants
     _validate_variants(variants)
-
-    ## samples
     N_pgen = datasets[0].pgen.get_raw_sample_ct()
     if idx_sample is not None:
         idx_sample = _prepare_idx_sample(idx_sample, N_pgen)
@@ -154,19 +163,19 @@ def validate_level1_inputs(
     h2_prior: ArrayLike,
     trait_type: str | TraitType,
 ) -> tuple[Array, Array, Array, Array, Array, TraitType]:
-    """Validate input data for level1"""
-    ## Y
+    """Validate and prepare the inputs of level 1.
+
+    Returns:
+        Y with missing values mean-imputed, the prepared covariates (see `_prepare_x`),
+        the cross-validation masks, the heritability priors and the trait type.
+    """
     Y, N = _prepare_y(Y)
 
     if len(phenotypes) != Y.shape[1]:
         raise ValueError(f"phenotype has length {len(phenotypes)}, but Y has {Y.shape[1]} columns")
-
-    ## X
     X = _prepare_x(X, N)
 
     train_mask, test_mask = _prepare_masks(train_mask, test_mask, N)
-
-    ## H2
     h2_prior = _prepare_h2(h2_prior)
 
     return (Y, X, train_mask, test_mask, h2_prior, TraitType(trait_type))
@@ -184,17 +193,19 @@ def validate_step2_inputs(
     test_type: str | TestType,
     trait_type: str | TraitType,
 ) -> tuple[Array, Array, dict[str, np.ndarray] | None, Array | None, TestType, TraitType]:
-    """Validate input data for step1"""
+    """Validate and prepare the inputs of step 2.
 
-    ## Y
+    Returns:
+        Y with missing values mean-imputed, the prepared covariates (see `_prepare_x`),
+        the step 1 predictions as NumPy arrays in phenotype order, the sample indices,
+        and the test and trait types.
+    """
     Y, N = _prepare_y(Y)
 
     if len(phenotypes) != Y.shape[1]:
         raise ValueError(f"phenotype has length {len(phenotypes)}, but Y has {Y.shape[1]} columns")
 
     X = _prepare_x(X, N)
-
-    # datasets
     _validate_datasets(datasets, LancData)
     N_pred = None
     P_pred = None
@@ -233,14 +244,8 @@ def validate_step2_inputs(
 
         if N_pred != N:
             raise ValueError(f"step1_predictions arrays have N={N_pred} but Y has N={N}")
-
-    ## B
     _validate_b(B)
-
-    ## variants
     _validate_variants(variants)
-
-    ## samples
     N_pgen = datasets[0].pgen.get_raw_sample_ct()
     if idx_sample is not None:
         idx_sample = _prepare_idx_sample(idx_sample, N_pgen)

@@ -15,9 +15,12 @@ from jaxtyping import Array
 
 from ..numerical.rank import project_out, rank_aware_basis, retains_variation
 
-### ─────────────────────────────────────────────────────────────
-
 DEFAULT_SCALE = jnp.array([1.0])
+
+
+### ─────────────────────────────────────────────────────────────
+### Kernel result
+### ─────────────────────────────────────────────────────────────
 
 
 class KernelResult(NamedTuple):
@@ -49,7 +52,13 @@ class KernelResult(NamedTuple):
     None for quantitative traits, which need no iterative fits."""
 
 
+### ─────────────────────────────────────────────────────────────
+### Logistic regression
+### ─────────────────────────────────────────────────────────────
+
+
 def _naninf_to_0(X: Array) -> Array:
+    """Replace NaN and infinite values with zero."""
     return jnp.nan_to_num(X, posinf=0, neginf=0)
 
 
@@ -138,7 +147,17 @@ def logistic_with_convergence(
     return beta, converged
 
 
+### ─────────────────────────────────────────────────────────────
+### Design preparation: projections, ranks and masks
+### ─────────────────────────────────────────────────────────────
+
+
 def qr_resid(X: Array, Q: Array) -> Array:
+    """Residual of X after projecting out the orthonormal columns of Q, in one pass.
+
+    For residuals that decide whether a column is dependent, use
+    `agricola.numerical.rank.project_out` instead.
+    """
     return X - Q @ (Q.T @ X)
 
 
@@ -176,6 +195,7 @@ def _project_and_mask_collinear(
 
 
 def _masked_nan(X: Array, mask: Array) -> Array:
+    """X where mask is true, NaN elsewhere."""
     return jnp.where(mask, X, jnp.nan)
 
 
@@ -190,11 +210,13 @@ def masked_solve(A: Array, mask: Array, x: Array) -> Array:
 
 
 def prep_geno(G: Array, Q: Array) -> tuple[Array, ...]:
+    """Ancestry-specific dosages G, (N, K), and their sum H, (N,), residualized on Q."""
     H = jnp.sum(G, axis=1)
     return qr_resid(G, Q), qr_resid(H, Q)
 
 
 def prep_lanc_geno(G: Array, L: Array, Q: Array) -> tuple[Array, ...]:
+    """G, (N, K), local ancestry L, (N, K-1), and H = sum of G, (N,), residualized on Q."""
     H = jnp.sum(G, axis=1)
     return (qr_resid(G, Q), qr_resid(L, Q), qr_resid(H, Q))
 
@@ -242,6 +264,11 @@ def apply_allele_masks(
     return G * G_mask, H * H_mask, G_mask, H_mask
 
 
+### ─────────────────────────────────────────────────────────────
+### Score statistics
+### ─────────────────────────────────────────────────────────────
+
+
 def het_score(
     U: Array, covariance: Array, mask: Array, scale: Array = DEFAULT_SCALE
 ) -> tuple[Array, ...]:
@@ -263,6 +290,11 @@ def hom_score(UH: Array, HtH: Array, scale: Array = DEFAULT_SCALE):
     beta_hom = UH / HtH
     chisq = UH**2 / HtH / scale
     return beta_hom, chisq
+
+
+### ─────────────────────────────────────────────────────────────
+### Kernel output
+### ─────────────────────────────────────────────────────────────
 
 
 def mask_result(
@@ -294,6 +326,14 @@ def mask_result(
 
 
 def make_blockwise(fun, inner_axes, outer_axes, out_axes=-1):
+    """Compile a single-variant kernel for a block: map over variants, then phenotypes.
+
+    Args:
+        fun: Kernel for one variant and one phenotype.
+        inner_axes: `vmap` input axes for the variant dimension.
+        outer_axes: `vmap` input axes for the phenotype dimension.
+        out_axes: `vmap` output axis for the phenotype dimension.
+    """
     return jit(
         vmap(
             vmap(fun, in_axes=inner_axes),

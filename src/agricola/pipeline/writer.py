@@ -22,6 +22,13 @@ class ParquetRotatingWriter:
         partition_phenotype: bool = True,
         max_rows: int = 5_000_000,
     ):
+        """Create the output directory, which must not already exist.
+
+        Args:
+            output_dir: Directory for the Parquet files.
+            partition_phenotype: Write one subdirectory per phenotype.
+            max_rows: Number of buffered rows (all phenotypes) that triggers a write.
+        """
         self.output_dir = output_dir
         self.max_rows = max_rows
         self.buffer: list[pa.Table] = []
@@ -32,9 +39,11 @@ class ParquetRotatingWriter:
         output_dir.mkdir(parents=True, exist_ok=False)
 
     def __enter__(self) -> "ParquetRotatingWriter":
+        """Use the writer as a context manager."""
         return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
+        """Write remaining rows and mark success, or on an error discard them."""
         if exc_type is None:
             self.close()
         else:
@@ -43,6 +52,7 @@ class ParquetRotatingWriter:
             self.buffer_rows = 0
 
     def write(self, table: pa.Table) -> None:
+        """Buffer a table, writing the buffer once it reaches `max_rows` rows."""
         self.buffer.append(table)
         self.buffer_rows += table.num_rows
 
@@ -50,6 +60,7 @@ class ParquetRotatingWriter:
             self.flush()
 
     def flush(self) -> None:
+        """Write the buffered tables as new Parquet files and empty the buffer."""
         if not self.buffer:
             return
 

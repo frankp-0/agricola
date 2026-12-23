@@ -108,9 +108,23 @@ Each commit makes one logical change, includes its tests, and passes CI on its o
 ### 10. Names and docstrings describe the data
 
 Names say what a value is (`observed`, `allele_G_mask`), not how it was computed.
-Docstrings use the Google style with `Args:` and `Returns:` and give array shapes such as
-`(N, P)`, and units where they matter (for example, log10 p-values). Comments explain
-*why*, not *what*.
+
+- Every module, class, function and method has a docstring. A trivial private helper
+  needs only a one-line summary; anything with non-obvious inputs uses the Google style
+  with `Args:` and `Returns:` (and `Raises:` where useful).
+- The summary is one line ending in a period.
+- An argument's description says what the value is, then its shape, and units where
+  they matter: `Y: Phenotypes, residualized on covariates, (N, P).` or
+  `log10p_het: Joint test of the ancestry-specific effects, log10 p-value, (B, P).`
+- When several functions share the same arguments (the step 2 kernels), document them
+  once in the module docstring rather than in every function.
+- Comments explain *why*, not *what*, and use a single `#`. Don't add comments that
+  restate the next line.
+- Use section banners (`### ───` / `### Title` / `### ───`) only in modules that hold
+  several distinct groups, and always give them a title. A focused module needs none.
+
+ruff's docstring rules (`D`, Google convention) check public names in CI; the rest of
+this list is a convention.
 
 ### 11. Public and internal are clearly separated
 
