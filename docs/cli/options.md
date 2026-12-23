@@ -6,22 +6,22 @@ These options are shared by the commands where applicable.
 
 | Option | Argument | Type | Description |
 | --- | --- | --- | --- |
-| `--plink` | TEXT | optional | Plink2 file prefix. This option can be repeated to specify multiple files |
-| `--plink-list` | TEXT | optional | File containing plink2 prefixes, one per line |
+| `--plink` | TEXT | optional | Plink2 file prefix. This option can be repeated to specify multiple files. Provide this or `--plink-list`, not both |
+| `--plink-list` | TEXT | optional | File containing plink2 prefixes, one per line. Provide this or `--plink`, not both |
 | `--ancestries` | TEXT | optional | Ancestry names for step 2 and all-steps, comma-separated and ordered as in .lanc files |
 | `--pheno-file` | TEXT | required | Phenotype file |
 | `--pheno` | TEXT | optional | Phenotype to include in the analysis. This option can be repeated to specify multiple phenotypes or omitted to use all phenotypes |
 | `--pheno-list` | TEXT | optional | File containing phenotypes to include in the analysis, one per line. This option can be omitted to use all phenotypes |
 | `--covar-file` | TEXT | optional | Covariates file |
 | `--covar` | TEXT | optional | Covariate to include in the analysis. This option can be repeated to specify multiple covariates or omitted to use all covariates |
-| `--covar-list` | TEXT | optional | File containing covariates to include in the analysis, one per line. This option can be omitted to use all phenotypes |
+| `--covar-list` | TEXT | optional | File containing covariates to include in the analysis, one per line. This option can be omitted to use all covariates |
 | `--catcovar` | TEXT | optional | Categorical covariate to include in the analysis. This option can be repeated to specify multiple categorical covariates |
-| `--catcovar-list` | TEXT | optional | File containing categorical covariates to include in the analysis, one per line. |
+| `--catcovar-list` | TEXT | optional | File containing categorical covariates to include in the analysis, one per line |
 | `--samples-file` | TEXT | optional | Samples file |
 | `--trait-type` | TEXT | optional | Trait type: quantitative (qt) or binary (bt) [default: qt] |
 | `--double-precision` | | optional | Whether to use double instead of single precision [default: `--no-double-precision`] |
-| `--backend` | TEXT | optional | Jax backend to use (e.g. --backend cpu or --backend cuda. Jax automatically detects the correct backend, but this can be specified to e.g. use cpu instead of cuda devices. |
-| `--log` | TEXT | optional | Optional log file |
+| `--backend` | TEXT | optional | JAX backend to use, e.g. `cpu` or `cuda`. JAX detects the backend automatically; set this to override it, e.g. to use the CPU when a GPU is available |
+| `--log` | TEXT | optional | Log file |
 | `--verbose` | | optional | Whether to log debugging info [default: `--no-verbose`] |
 
 !!! info
@@ -47,12 +47,13 @@ These are the non-global options for `step1`:
 | Option | Argument | Type | Description |
 | --- | --- | --- | --- |
 | `--output` | TEXT | required | Step 1 predictions will be serialized and written to prefix.pkl |
-| `--level0-dir` | TEXT | optional | Directory where level 0 predictions are saved (use temp dir if not provided) |
+| `--level0-dir` | TEXT | optional | Directory to save level 0 predictions to (a temporary folder if omitted) |
 | `--variant-file` | TEXT | optional | File with variants to include, one per line |
 | `--h2-prior` | TEXT | optional | SNP heritability priors, comma-separated [default: 0.01,0.255,0.5,0.745,0.99] |
-| `--block-size` | INTEGER | optional | Number of variants per block [default: 2000] |
+| `--block-size` | INTEGER | optional | Number of variants per block [default: 1000] |
 | `--seed` | INTEGER | optional | Random seed [default: 100] |
 | `--loocv` | | optional | Use leave-one-out cross-validation (only for rare binary traits) [default: no-loocv] |
+| `--prune-blocks` | | optional | Whether to sample variants in level 0 so that the number of variants is a multiple of the block size, which speeds up JIT compilation [default: `--prune-blocks`] |
 | `--memory-mode` | TEXT | optional | Ridge memory strategy for step 1: `standard` (broadcasted), `low` (sequential over alphas), or `lowest` (sequential over alphas and folds) [default: `standard`] |
 
 ## Step 2 Options
@@ -63,9 +64,9 @@ These are the non-global options for `step2`:
 | --- | --- | --- | --- |
 | `--lanc` | TEXT | optional | Local ancestry .lanc file for step 2 and all-steps. This option can be repeated to specify multiple files |
 | `--lanc-list` | TEXT | optional | File containing .lanc file paths for step 2 and all-steps, one per line |
-| `--outdir` | TEXT | optional | Output directory |
-| `--overwrite` | | optional | If true, any existing folders and files in outdir will be deleted If False, `--outdir` must be empty [default: `--no-overwrite`] |
-| `--step1-prefix` | TEXT | optional | Step 1 predictions are read from prefix.pkl. If not provided, agricola does not condition on whole-genome regression |
+| `--outdir` | TEXT | required | Output directory. With `--no-overwrite`, it must not already exist |
+| `--overwrite` | | optional | If true, any existing folders and files in `--outdir` are deleted. If false, `--outdir` must not already exist [default: `--no-overwrite`] |
+| `--step1-prefix` | TEXT | optional | Read step 1 predictions from `{prefix}.pkl`. If not provided, agricola does not condition on whole-genome predictions |
 | `--variant-file` | TEXT | optional | File with variants to include, one per line |
 | `--chrom` | TEXT | optional | Specify a single chromosome for step 2 |
 | `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |
@@ -76,8 +77,8 @@ These are the non-global options for `step2`:
 | `--min-ac` | INTEGER | optional | Legacy minimum allele count for both G (ancestry-deconvoluted genotype) and H (genotype) [default: 50] |
 | `--min-ac-g` | INTEGER | optional | Minimum allele count for ancestry-deconvoluted genotypes |
 | `--min-ac-h` | INTEGER | optional | Minimum allele count for the total genotype |
-| `--partition-phenotypes` | | optional | Either `--partition-phenotypes` or `--no-partition-phenotypes`. Whether to partition output parquet files by phenotype. If partitioned, output files are written to e.g. `outdir/trait0/part-0_000000.parquet` [default: `--partition-phenotypes`] |
-| `--max-rows` | INTEGER | optional | Max number of rows/variants per phenotype to keep in memory before writing an output file. If unspecified, agricola will use 5000000 / len(phenotypes) |
+| `--partition-phenotypes` | | optional | Whether to write output Parquet files into one folder per phenotype, e.g. `outdir/trait0/part-0_000000.parquet`. With many phenotypes this can produce very small files unless `--max-rows` is increased [default: `--partition-phenotypes`] |
+| `--max-rows` | INTEGER | optional | Maximum number of rows per phenotype to keep in memory before writing an output file. Defaults to 5000000 / number of phenotypes |
 | `--debug-dump-path` | TEXT | optional | Developer option: write the selected statistics kernel inputs for the first variant block to this `.npz` file |
 
 !!! info
@@ -123,24 +124,30 @@ These are the non-global options for `all-steps`
 
 | Option | Argument | Type | Description |
 | --- | --- | --- | --- |
-| `--outdir` | TEXT | optional | Output directory |
-| `--overwrite` | | optional | If true, any existing folders and files in outdir will be deleted If False, `--outdir` must be empty [default: `--no-overwrite`] |
+| `--lanc` | TEXT | optional | Local ancestry .lanc file for step 2 and all-steps. This option can be repeated to specify multiple files |
+| `--lanc-list` | TEXT | optional | File containing .lanc file paths for step 2 and all-steps, one per line |
+| `--outdir` | TEXT | required | Output directory. With `--no-overwrite`, it must not already exist |
+| `--overwrite` | | optional | If true, any existing folders and files in `--outdir` are deleted. If false, `--outdir` must not already exist [default: `--no-overwrite`] |
 | `--variant-file1` | TEXT | optional | File with variants to include for step 0/1, one per line |
 | `--variant-file2` | TEXT | optional | File with variants to include for step 2, one per line |
+| `--level0-dir` | TEXT | optional | Directory to save level 0 predictions to (a temporary folder if omitted) |
+| `--chrom` | TEXT | optional | Specify a single chromosome for step 2 |
+| `--h2-prior` | TEXT | optional | SNP heritability priors, comma-separated [default: 0.01,0.255,0.5,0.745,0.99] |
 | `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |
 | `--adjust-lanc` | | optional | Either `--adjust-lanc` or `--no-adjust-lanc` [default: `--adjust-lanc`] |
 | `--p-het-threshold` | FLOAT | optional | Report the heterogeneous-versus-homogeneous test only when `P_HET` is at most this value. [default: `1.0`] |
 | `--impute` | | optional | Either `--impute` or `--no-impute`. This must be `--no-impute` for binary traits. [default: `--no-impute`] |
-| `--block-size0` | INTEGER | optional | Number of variants per block in step 0 [default: 2000] |
-| `--block-size2` | INTEGER | optional | Number of variants per block in step 2 [default: 1000] |
+| `--block-size1` | INTEGER | optional | Number of variants per block in step 1 [default: 1000] |
+| `--block-size2` | INTEGER | optional | Number of variants per block in step 2 [default: 500] |
 | `--min-ac` | INTEGER | optional | Legacy minimum allele count for both G (ancestry-deconvoluted genotype) and H (genotype) [default: 50] |
 | `--min-ac-g` | INTEGER | optional | Minimum allele count for ancestry-deconvoluted genotypes |
 | `--min-ac-h` | INTEGER | optional | Minimum allele count for the total genotype |
 | `--seed` | INTEGER | optional | Random seed [default: 100] |
 | `--loocv` | | optional | Use leave-one-out cross-validation (only for rare binary traits) [default: no-loocv] |
+| `--prune-blocks` | | optional | Whether to sample variants in level 0 so that the number of variants is a multiple of the block size, which speeds up JIT compilation [default: `--prune-blocks`] |
 | `--memory-mode` | TEXT | optional | Ridge memory strategy for step 1: `standard` (broadcasted), `low` (sequential over alphas), or `lowest` (sequential over alphas and folds) [default: `standard`] |
-| `--partition-phenotypes` | | optional | Either `--partition-phenotypes` or `--no-partition-phenotypes`. Whether to partition output parquet files by phenotype. If partitioned, output files are written to e.g. `outdir/trait0/part-0_000000.parquet` [default: `--partition-phenotypes`] |
-| `--max-rows` | INTEGER | optional | Max number of rows/variants per phenotype to keep in memory before writing an output file. If unspecified, agricola will use 5000000 / len(phenotypes) |
+| `--partition-phenotypes` | | optional | Whether to write output Parquet files into one folder per phenotype, e.g. `outdir/trait0/part-0_000000.parquet`. With many phenotypes this can produce very small files unless `--max-rows` is increased [default: `--partition-phenotypes`] |
+| `--max-rows` | INTEGER | optional | Maximum number of rows per phenotype to keep in memory before writing an output file. Defaults to 5000000 / number of phenotypes |
 
 !!! info
 

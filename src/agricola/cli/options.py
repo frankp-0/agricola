@@ -31,40 +31,31 @@ Plink = Annotated[
     list[str] | None,
     typer.Option(
         help=(
-            "Plink2 file prefix. "
-            "This option can be repeated to specify multiple files. "
-            "This option OR --plink-list must be provided (not both). "
-            "Example: --plink-prefix chr1 --plink-prefix chr2"
+            "Plink2 file prefix. Can be repeated for multiple files, e.g. "
+            "--plink chr1 --plink chr2. Provide this or --plink-list, not both."
         ),
     ),
 ]
 PlinkList = Annotated[
     str | None,
     typer.Option(
-        help=(
-            "File containing plink2 prefixes, one per line. "
-            "This option OR --plink-prefix must be provided (not both). "
-        ),
+        help="File with plink2 prefixes, one per line. Provide this or --plink, not both.",
     ),
 ]
 Lanc = Annotated[
     list[str] | None,
     typer.Option(
         help=(
-            "Local ancestry .lanc file. "
-            "This option can be repeated to specify multiple files. "
-            "This option OR --lanc-list must be provided (not both). "
-            "Example: --lanc-file chr1.lanc --plink-prefix chr2.lanc"
+            "Local ancestry .lanc file. Can be repeated for multiple files, e.g. "
+            "--lanc chr1.lanc --lanc chr2.lanc. Provide this or --lanc-list, not both. "
+            "The .lanc files must match the plink2 files in number and order."
         ),
     ),
 ]
 LancList = Annotated[
     str | None,
     typer.Option(
-        help=(
-            "File containing .lanc file paths, one per line. "
-            "This option OR --lanc-file must be provided (not both). "
-        ),
+        help="File with .lanc file paths, one per line. Provide this or --lanc, not both.",
     ),
 ]
 Ancestries = Annotated[str | None, typer.Option(help="Ordered ancestry names, comma-separated")]
@@ -94,10 +85,32 @@ VariantFile = Annotated[
 ### Outputs
 ### ─────────────────────────────────────────────────────────────
 
-Level0Dir = Annotated[str | None, typer.Option(help=("Directory to save level 0 files to"))]
+Level0Dir = Annotated[
+    str | None,
+    typer.Option(help="Directory to save level 0 files to (a temporary folder if omitted)"),
+]
 Outdir = Annotated[
     str,
-    typer.Option(help=("Output directory. If --no-overwrite, this directory must not exist. ")),
+    typer.Option(help="Output directory. With --no-overwrite, it must not already exist."),
+]
+PartitionPhenotypes = Annotated[
+    bool,
+    typer.Option(
+        help=(
+            "Whether to write output Parquet files into one folder per phenotype, e.g. "
+            "outdir/trait0/part-0_000000.parquet. With many phenotypes this can produce "
+            "very small files unless --max-rows is increased."
+        ),
+    ),
+]
+MaxRows = Annotated[
+    int | None,
+    typer.Option(
+        help=(
+            "Maximum number of rows per phenotype to keep in memory before writing an "
+            "output file. Defaults to 5000000 / number of phenotypes."
+        ),
+    ),
 ]
 Overwrite = Annotated[
     bool,
@@ -181,14 +194,13 @@ Backend = Annotated[
     str | None,
     typer.Option(
         help=(
-            "Jax backend to use (e.g. --backend cpu or --backend cuda. Jax automatically "
-            "detects the correct backend, but this can be specified to e.g. use "
-            "cpu instead of cuda devices. "
+            "JAX backend to use, e.g. cpu or cuda. JAX detects the backend automatically; "
+            "set this to override it, e.g. to use the CPU when a GPU is available."
         ),
     ),
 ]
 MemoryModeOption = Annotated[
     MemoryMode, typer.Option(help="Ridge memory strategy: standard, low, or lowest.")
 ]
-Log = Annotated[str | None, typer.Option(help=("Log file"))]
-Verbose = Annotated[bool, typer.Option()]
+Log = Annotated[str | None, typer.Option(help="Log file")]
+Verbose = Annotated[bool, typer.Option(help="Log debugging information")]

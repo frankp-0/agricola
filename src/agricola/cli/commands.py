@@ -43,6 +43,7 @@ from .options import (
     Level0Dir,
     Log,
     Loocv,
+    MaxRows,
     MemoryMode,
     MemoryModeOption,
     MinAc,
@@ -50,6 +51,7 @@ from .options import (
     MinAcH,
     Outdir,
     Overwrite,
+    PartitionPhenotypes,
     Pheno,
     PhenoFile,
     PhenoList,
@@ -263,8 +265,8 @@ def step2(
         str | None,
         typer.Option(
             help=(
-                "Step 1 predictions are deserialized from prefix.pkl. "
-                "If not provided, agricola does not condition on whole-genome predictions. "
+                "Read step 1 predictions from {prefix}.pkl. If not provided, agricola "
+                "does not condition on whole-genome predictions."
             ),
         ),
     ] = None,
@@ -291,27 +293,8 @@ def step2(
     impute: Impute = False,
     p_het_threshold: PHetThreshold = 1.0,
     double_precision: DoublePrecision = False,
-    partition_phenotypes: Annotated[
-        bool,
-        typer.Option(
-            help=(
-                "Whether to partition output parquet files in step 2 by phenotype. "
-                "If True, output files are written to e.g. outdir/trait0/part-0_0.parquet "
-                "With a large number of phenotypes, this can lead to very small .parquet "
-                "files unless --max-rows is increased"
-            ),
-        ),
-    ] = True,
-    max_rows: Annotated[
-        int | None,
-        typer.Option(
-            help=(
-                "Max number of rows/variants per phenotype to keep in memory before "
-                "writing an output file. If unspecified, agricola will use "
-                "5000000 / len(phenotypes)"
-            ),
-        ),
-    ] = None,
+    partition_phenotypes: PartitionPhenotypes = True,
+    max_rows: MaxRows = None,
     debug_dump_path: Annotated[
         str | None,
         typer.Option(
@@ -431,27 +414,8 @@ def all_steps(
     p_het_threshold: PHetThreshold = 1.0,
     double_precision: DoublePrecision = False,
     prune_blocks: PruneBlocks = True,
-    partition_phenotypes: Annotated[
-        bool,
-        typer.Option(
-            help=(
-                "Whether to partition output parquet files in step 2 by phenotype. If "
-                "True, output files are written to e.g. outdir/trait0/part-0_0.parquet, "
-                "With a large number of phenotypes, this can lead to very small parquet "
-                "files unless --max-rows is increased."
-            ),
-        ),
-    ] = True,
-    max_rows: Annotated[
-        int | None,
-        typer.Option(
-            help=(
-                "Max number of rows/variants per phenotype to keep in memory before writing "
-                "an output file in step 2. If unspecified, agricola will use "
-                "5000000 / len(phenotypes)"
-            ),
-        ),
-    ] = None,
+    partition_phenotypes: PartitionPhenotypes = True,
+    max_rows: MaxRows = None,
     backend: Backend = None,
     log: Log = None,
     memory_mode: MemoryModeOption = MemoryMode.STANDARD,
