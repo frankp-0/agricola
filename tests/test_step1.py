@@ -2,6 +2,15 @@
 # Copyright (c) 2026 Franklin Ockerman
 # See LICENSE.txt file for full license text
 
+"""Tests for step 1: level 0, level 1 and the cross-validation masks.
+
+- Stored outputs: level 0 and level 1 predictions on the toy data are compared with
+  files in tests/data/level0 and tests/data/level1. They catch any change in results.
+- Independent references: the binary cross-validation criterion against the Bernoulli
+  log-likelihood, and missing binary phenotypes against a complete-case fit.
+- Input validation: one table per level of invalid inputs and the expected error.
+"""
+
 from pathlib import Path
 
 import jax
@@ -10,19 +19,13 @@ import numpy as np
 import pytest
 from jax.scipy.special import expit
 
-from agricola.io.genotypes import PgenData
+from agricola.pipeline.step1.cross_validation import get_cv_mask
 from agricola.pipeline.step1.level0 import level0
 from agricola.pipeline.step1.level1 import _bt_cv_loglik, level1
 
 
-@pytest.fixture
-def toy_data():
-    data = [PgenData("tests/data/chr" + str(chr)) for chr in range(20, 23)]
-    return data
-
-
-def valid_inputs_0(P=3, K=5, C=1, H=4):
-    """Utility for constructing minimal valid inputs for step 0."""
+def _level0_inputs(P=3, K=5, C=1, H=4):
+    """Random phenotypes and covariates for the 20 toy samples, and trivial CV masks."""
     N = 20
     key0 = jax.random.key(30091324)
     key = jax.random.key(8899134)
@@ -35,20 +38,17 @@ def valid_inputs_0(P=3, K=5, C=1, H=4):
     return Y, X, phenotypes, train_mask, test_mask, h2_prior
 
 
-def valid_inputs_1(P=3, C=1, H=4):
-    """Utility for constructing minimal valid inputs."""
+def _level1_inputs():
+    """Level 0 prediction files from tests/data/level0 and matching level 1 inputs.
+
+    The stored level 1 outputs were generated with one cross-validation fold and four
+    covariates, so these are fixed here.
+    """
     pref = "tests/data/level0/"
-    level0_dicts = [
-        {
-            "20": f"{pref}{i}_20.npy",
-            "21": f"{pref}{i}_21.npy",
-            "22": f"{pref}{i}_22.npy",
-        }
-        for i in range(3)
-    ]
-    level0_files = dict(zip([str(i) for i in range(3)], level0_dicts, strict=True))
-    Y, X, phenotypes, train_mask, test_mask, h2_prior = valid_inputs_0(P, C, H)
-    h2_prior = jnp.linspace(0.1, 0.9, H)
+    level0_files = {
+        str(i): {chrom: f"{pref}{i}_{chrom}.npy" for chrom in ("20", "21", "22")} for i in range(3)
+    }
+    Y, X, phenotypes, train_mask, test_mask, h2_prior = _level0_inputs(P=3, K=1, C=4)
     return level0_files, Y, X, phenotypes, train_mask, test_mask, h2_prior
 
 
@@ -57,101 +57,10 @@ def valid_inputs_1(P=3, C=1, H=4):
 ### ─────────────────────────────────────────────────────────────
 
 
-def test_step0_dataset_elements_type_error():
-    """Check that bad datasets throws error"""
-    Y, X, phenotypes, train_mask, test_mask, h2 = valid_inputs_0()
-    with pytest.raises(TypeError, match="must be PgenData"):
-        level0([object()], Y, X, phenotypes, train_mask, test_mask, h2)  # pyright: ignore
-
-
-def test_level0_Y_dim_error(
-    toy_data,
-):
-    """Check that 1D Y throws error"""
-    _, X, phenotypes, train_mask, test_mask, h2 = valid_inputs_0()
-    with pytest.raises(ValueError, match="Y must be 2D"):
-        level0(toy_data, jnp.zeros(5), X, phenotypes, train_mask, test_mask, h2)
-
-
-def test_level0_X_dim_error(
-    toy_data,
-):
-    """Check that 1D X throws error"""
-    Y, _, phenotypes, train_mask, test_mask, h2 = valid_inputs_0()
-    with pytest.raises(ValueError, match="X must be 2D"):
-        level0(toy_data, Y, jnp.zeros((10,)), phenotypes, train_mask, test_mask, h2)
-
-
-def test_level0_X_matches_N_error(
-    toy_data,
-):
-    """Check that N mis-match with X throws error"""
-    Y, _, phenotypes, train_mask, test_mask, h2 = valid_inputs_0()
-    wrong_X = jnp.zeros((5, 2))
-    with pytest.raises(ValueError, match="must match Y\\.shape"):
-        level0(toy_data, Y, wrong_X, phenotypes, train_mask, test_mask, h2)
-
-
-def test_level0_h2_prior_dim_error(
-    toy_data,
-):
-    """Check that h2_prior with wrong dimension throws error"""
-    Y, X, phenotypes, train_mask, test_mask, _ = valid_inputs_0()
-    with pytest.raises(ValueError, match="h2_prior must be 1D"):
-        level0(toy_data, Y, X, phenotypes, train_mask, test_mask, jnp.ones((3, 2)))
-
-
-def test_level0_h2_prior_domain_error(
-    toy_data,
-):
-    """Check that h2_prior outside (0,1) throws error"""
-    Y, X, phenotypes, train_mask, test_mask, _ = valid_inputs_0()
-    with pytest.raises(ValueError, match="in the open interval"):
-        level0(
-            toy_data,
-            Y,
-            X,
-            phenotypes,
-            train_mask,
-            test_mask,
-            jnp.array([0.5, 0.0, 0.7]),
-        )
-
-
-@pytest.mark.parametrize("B", [0, -5, 3.14, "foo"])
-def test_level0_B_error(
-    B,
-    toy_data,
-):
-    """Check that bad B throws error"""
-    Y, X, phenotypes, train_mask, test_mask, h2 = valid_inputs_0()
-    with pytest.raises(ValueError, match="B must be a positive integer"):
-        level0(toy_data, Y, X, phenotypes, train_mask, test_mask, h2, B=B)
-
-
-def test_level0_variants_type_error(
-    toy_data,
-):
-    """Check that bad variants type throws error"""
-    Y, X, phenotypes, train_mask, test_mask, h2 = valid_inputs_0()
-    with pytest.raises(TypeError, match="variants must be a list of strings"):
-        level0(
-            toy_data,
-            Y,
-            X,
-            phenotypes,
-            train_mask,
-            test_mask,
-            h2,
-            variants=[1, 2, 3],  # pyright: ignore
-        )
-
-
-def test_level0_validation(toy_data, tmp_path: Path):
-    """Check valid results"""
-    Y, X, phenotypes, train_mask, test_mask, h2 = valid_inputs_0()
+def test_level0_matches_stored_output(toy_pgen_datasets, tmp_path: Path):
+    Y, X, phenotypes, train_mask, test_mask, h2 = _level0_inputs()
     level0_files = level0(
-        toy_data,
+        toy_pgen_datasets,
         Y,
         X,
         phenotypes,
@@ -169,96 +78,55 @@ def test_level0_validation(toy_data, tmp_path: Path):
             np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
 
 
+LEVEL0_INVALID_INPUTS = {
+    "dataset is not PgenData": ({"datasets": [object()]}, TypeError, "must be PgenData"),
+    "Y is 1D": ({"Y": jnp.zeros(5)}, ValueError, "Y must be 2D"),
+    "X is 1D": ({"X": jnp.zeros(10)}, ValueError, "X must be 2D"),
+    "X has wrong N": ({"X": jnp.zeros((5, 2))}, ValueError, r"must match Y\.shape"),
+    "h2_prior is 2D": ({"h2_prior": jnp.ones((3, 2))}, ValueError, "h2_prior must be 1D"),
+    "h2_prior outside (0, 1)": (
+        {"h2_prior": jnp.array([0.5, 0.0, 0.7])},
+        ValueError,
+        "in the open interval",
+    ),
+    "B is zero": ({"B": 0}, ValueError, "B must be a positive integer"),
+    "B is negative": ({"B": -5}, ValueError, "B must be a positive integer"),
+    "B is not an integer": ({"B": 3.14}, ValueError, "B must be a positive integer"),
+    "variants are not strings": (
+        {"variants": [1, 2, 3]},
+        TypeError,
+        "variants must be a list of strings",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error", "match"),
+    LEVEL0_INVALID_INPUTS.values(),
+    ids=LEVEL0_INVALID_INPUTS.keys(),
+)
+def test_level0_rejects_invalid_inputs(toy_pgen_datasets, overrides, error, match):
+    Y, X, phenotypes, train_mask, test_mask, h2 = _level0_inputs()
+    args = dict(
+        datasets=toy_pgen_datasets,
+        Y=Y,
+        X=X,
+        phenotypes=phenotypes,
+        train_mask=train_mask,
+        test_mask=test_mask,
+        h2_prior=h2,
+    )
+    with pytest.raises(error, match=match):
+        level0(**{**args, **overrides})
+
+
 ### ─────────────────────────────────────────────────────────────
 ### Level 1
 ### ─────────────────────────────────────────────────────────────
 
 
-def test_level1_Y_dim_error():
-    """Check that 1D Y throws error"""
-    level0_files, _, X, phenos, train, test, h2 = valid_inputs_1()
-    with pytest.raises(ValueError, match="Y must be 2D"):
-        level1(level0_files, jnp.zeros(5), X, phenos, train, test, h2, "qt")
-
-    with pytest.raises(ValueError, match="Y must be 2D"):
-        level1(level0_files, jnp.zeros(5), X, phenos, train, test, h2, "bt")
-
-
-def test_level1_X_dim_error():
-    """Check that 1D X throws error"""
-    level0_files, Y, _, phenos, train, test, h2 = valid_inputs_1()
-    with pytest.raises(ValueError, match="X must be 2D"):
-        level1(level0_files, Y, jnp.zeros((10,)), phenos, train, test, h2, "qt")
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match="X must be 2D"):
-        level1(level0_files, Y, jnp.zeros((10,)), phenos, train, test, h2, "bt")
-
-
-def test_level1_X_matches_N_error():
-    """Check that N mis-match with X throws error"""
-    level0_files, Y, _, phenos, train, test, h2 = valid_inputs_1()
-    with pytest.raises(ValueError, match="must match Y\\.shape"):
-        level1(level0_files, Y, jnp.zeros((5, 2)), phenos, train, test, h2, "qt")
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match="must match Y\\.shape"):
-        level1(level0_files, Y, jnp.zeros((5, 2)), phenos, train, test, h2, "bt")
-
-
-def test_level1_mask_dim_error():
-    """Check that 1D train/test mask throws error"""
-    level0_files, Y, X, phenos, _, _, h2 = valid_inputs_1()
-    with pytest.raises(ValueError, match=r"train_mask.*must be 2D"):
-        level1(level0_files, Y, X, phenos, jnp.ones((10,)), jnp.ones((10, 2)), h2, "qt")
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match=r"train_mask.*must be 2D"):
-        level1(level0_files, Y, X, phenos, jnp.ones((10,)), jnp.ones((10, 2)), h2, "bt")
-
-
-def test_level1_mask_shape_mismatch_error():
-    """Check that train/test mask shape mis-match throws error"""
-    level0_files, Y, X, phenos, _, _, h2 = valid_inputs_1()
-    with pytest.raises(ValueError, match=r"same shape|train_mask.*must be 2D"):
-        level1(level0_files, Y, X, phenos, jnp.ones((10, 2)), jnp.ones((10, 3)), h2, "qt")
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match=r"same shape|train_mask.*must be 2D"):
-        level1(level0_files, Y, X, phenos, jnp.ones((10, 2)), jnp.ones((10, 3)), h2, "bt")
-
-
-def test_level1_single_mask_shape_error():
-    level0_files, Y, X, phenos, _, _, h2 = valid_inputs_1()
-    with pytest.raises(ValueError, match=r"test_mask.*must be 2D"):
-        level1(level0_files, Y, X, phenos, None, jnp.ones(10), h2, "qt")  # pyright: ignore
-
-
-def test_level1_h2_prior_dim_error():
-    """Check that h2_prior with wrong dimension throws error"""
-    level0_files, Y, X, phenos, train, test, _ = valid_inputs_1()
-    with pytest.raises(ValueError, match="h2_prior must be 1D"):
-        level1(level0_files, Y, X, phenos, train, test, jnp.ones((3, 2)), "qt")
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match="h2_prior must be 1D"):
-        level1(level0_files, Y, X, phenos, train, test, jnp.ones((3, 2)), "bt")
-
-
-def test_level1_h2_prior_domain_error():
-    """Check that h2_prior outside (0,1) throws error"""
-    level0_files, Y, X, phenos, train, test, _ = valid_inputs_1()
-    with pytest.raises(ValueError, match="in the open interval"):
-        level1(level0_files, Y, X, phenos, train, test, jnp.array([0.5, 0.0, 0.7]), "qt")
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match="in the open interval"):
-        level1(level0_files, Y, X, phenos, train, test, jnp.array([0.5, 0.0, 0.7]), "bt")
-
-
-def test_level1_qt_validation():
-    """Check valid level 1 qt"""
-    level0_files, Y, X, phenos, train, test, h2 = valid_inputs_1()
+def test_level1_qt_matches_stored_output():
+    level0_files, Y, X, phenos, train, test, h2 = _level1_inputs()
     result = level1(level0_files, Y, X, phenos, train, test, h2, "qt")
     for prediction in result.values():
         assert all(dtype == Y.dtype for dtype in prediction.dtypes)
@@ -270,26 +138,18 @@ def test_level1_qt_validation():
             np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
 
 
-def test_level1_bt_valid_input():
-    """Check valid level 1 bt"""
-    ## cross-validation
-    level0_files, Y, X, phenos, train, test, h2 = valid_inputs_1()
+@pytest.mark.parametrize(
+    ("loocv", "stored"), [(False, "bt_level1.npz"), (True, "bt_loco_level1.npz")]
+)
+def test_level1_bt_matches_stored_output(loocv, stored):
+    level0_files, Y, X, phenos, train, test, h2 = _level1_inputs()
     Y = jnp.round(expit(Y))
-    result = level1(level0_files, Y, X, phenos, train, test, h2, "bt", False)
+    result = level1(level0_files, Y, X, phenos, train, test, h2, "bt", loocv)
 
     for pheno in ["0", "1", "2"]:
         for chrom in ["20", "21", "22"]:
             actual = result[chrom][pheno]
-            expected = np.load("tests/data/level1/bt_level1.npz")[f"{chrom}_{pheno}"]
-            np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
-
-    ## loco
-    result = level1(level0_files, Y, X, phenos, train, test, h2, "bt", True)
-
-    for pheno in ["0", "1", "2"]:
-        for chrom in ["20", "21", "22"]:
-            actual = result[chrom][pheno]
-            expected = np.load("tests/data/level1/bt_loco_level1.npz")[f"{chrom}_{pheno}"]
+            expected = np.load(f"tests/data/level1/{stored}")[f"{chrom}_{pheno}"]
             np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
 
 
@@ -321,7 +181,7 @@ def test_level1_bt_missing_phenotypes_match_complete_case_fit(tmp_path, loocv, m
     Fitting with NaNs for some samples should give the same predictions for the
     observed samples as fitting on the observed samples alone.
     """
-    level0_files, Y, X, phenos, train, test, h2 = valid_inputs_1()
+    level0_files, Y, X, phenos, train, test, h2 = _level1_inputs()
     Y = jnp.round(expit(Y))
     missing = np.array([2, 9, 15])
     observed = np.setdiff1d(np.arange(Y.shape[0]), missing)
@@ -353,3 +213,69 @@ def test_level1_bt_missing_phenotypes_match_complete_case_fit(tmp_path, loocv, m
         np.testing.assert_allclose(
             result[chrom].to_numpy()[observed], expected[chrom].to_numpy(), rtol=1e-4, atol=1e-5
         )
+
+
+LEVEL1_INVALID_INPUTS = {
+    "Y is 1D": ({"Y": jnp.zeros(5)}, ValueError, "Y must be 2D"),
+    "X is 1D": ({"X": jnp.zeros(10)}, ValueError, "X must be 2D"),
+    "X has wrong N": ({"X": jnp.zeros((5, 2))}, ValueError, r"must match Y\.shape"),
+    "train_mask is 1D": (
+        {"train_mask": jnp.ones(10), "test_mask": jnp.ones((10, 2))},
+        ValueError,
+        r"train_mask.*must be 2D",
+    ),
+    "test_mask is 1D": (
+        {"train_mask": None, "test_mask": jnp.ones(10)},
+        ValueError,
+        r"test_mask.*must be 2D",
+    ),
+    "masks differ in shape": (
+        {"train_mask": jnp.ones((10, 2)), "test_mask": jnp.ones((10, 3))},
+        ValueError,
+        r"same shape|train_mask.*must be 2D",
+    ),
+    "h2_prior is 2D": ({"h2_prior": jnp.ones((3, 2))}, ValueError, "h2_prior must be 1D"),
+    "h2_prior outside (0, 1)": (
+        {"h2_prior": jnp.array([0.5, 0.0, 0.7])},
+        ValueError,
+        "in the open interval",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error", "match"),
+    LEVEL1_INVALID_INPUTS.values(),
+    ids=LEVEL1_INVALID_INPUTS.keys(),
+)
+def test_level1_rejects_invalid_inputs(overrides, error, match):
+    level0_files, Y, X, phenos, train, test, h2 = _level1_inputs()
+    args = dict(
+        level0_files=level0_files,
+        Y=Y,
+        X=X,
+        phenotypes=phenos,
+        train_mask=train,
+        test_mask=test,
+        h2_prior=h2,
+        trait_type="qt",
+    )
+    with pytest.raises(error, match=match):
+        level1(**{**args, **overrides})
+
+
+### ─────────────────────────────────────────────────────────────
+### Cross-validation masks
+### ─────────────────────────────────────────────────────────────
+
+
+def test_cv_masks_hold_out_each_sample_in_exactly_one_fold():
+    n, k = 12, 5
+    train_mask, test_mask = get_cv_mask(n, k, jax.random.PRNGKey(0))
+
+    assert train_mask.shape == test_mask.shape == (n, k)
+    # In every fold, each sample is either trained on or held out, never both
+    assert (train_mask | test_mask).all()
+    assert not (train_mask & test_mask).any()
+    # Each sample is held out exactly once
+    assert jnp.all(test_mask.sum(axis=1) == 1)

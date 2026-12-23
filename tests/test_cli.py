@@ -2,6 +2,13 @@
 # Copyright (c) 2026 Franklin Ockerman
 # See LICENSE.txt file for full license text
 
+"""Tests for the command-line interface and its input-file loading.
+
+- End to end: step1, step2 and all-steps run through the CLI on the toy data.
+- Input loading: sample filtering in .psam order, categorical covariates, and rejection
+  of duplicate IIDs and mismatched plink/lanc file counts.
+"""
+
 from pathlib import Path
 
 import jax
@@ -21,12 +28,13 @@ runner = CliRunner()
 
 
 @pytest.fixture
-def toy_data(tmp_path: Path):
+def toy_cli_files(tmp_path: Path):
+    """Phenotype, covariate and file-list inputs for the toy data, written to tmp_path."""
     N = 20
     P = 4
     C = 2
 
-    ## Phenotypes
+    # Phenotypes
     pheno_file = tmp_path / "pheno.tsv"
     key0 = jax.random.key(8899134)
     df_traits = pd.DataFrame(jax.random.normal(key0, shape=(N, P)))
@@ -34,7 +42,7 @@ def toy_data(tmp_path: Path):
     df_traits.insert(0, "#IID", [f"Sample_{i + 1}" for i in range(len(df_traits))])  # pyright: ignore
     df_traits.to_csv(pheno_file, sep="\t", index=False, header=True)
 
-    ## Covariates
+    # Covariates
     covar_file = tmp_path / "covar.tsv"
     key1 = jax.random.key(13100)
     df_covars = pd.DataFrame(jax.random.normal(key1, shape=(N, C)))
@@ -42,14 +50,14 @@ def toy_data(tmp_path: Path):
     df_covars.insert(0, "#IID", [f"Sample_{i + 1}" for i in range(len(df_covars))])  # pyright: ignore
     df_covars.to_csv(covar_file, sep="\t", index=False, header=True)
 
-    ## Plinks file
+    # Plinks file
     plinks = ["tests/data/chr" + str(chr) for chr in range(20, 23)]
     plinks_file = tmp_path / "plinks.txt"
     with open(plinks_file, "w") as f:
         for plink in plinks:
             f.write(f"{plink}\n")
 
-    ## lancs file
+    # lancs file
     lancs = ["tests/data/chr" + str(chr) + ".lanc" for chr in range(20, 23)]
     lancs_file = tmp_path / "lancs.txt"
     with open(lancs_file, "w") as f:
@@ -66,32 +74,32 @@ def toy_data(tmp_path: Path):
     }
 
 
-def test_step1_toy(toy_data):
+def test_step1_toy(toy_cli_files):
     result = runner.invoke(
         app,
         [
             "step1",
             "--plink-list",
-            toy_data["plink_list"],
+            toy_cli_files["plink_list"],
             "--output",
-            toy_data["step1_prefix"],
+            toy_cli_files["step1_prefix"],
             "--pheno-file",
-            toy_data["pheno_file"],
+            toy_cli_files["pheno_file"],
             "--covar-file",
-            toy_data["covar_file"],
+            toy_cli_files["covar_file"],
         ],
     )
     assert result.exit_code == 0
 
 
-def test_categorical_covariate_omits_reference_level(toy_data):
-    covars = pd.read_csv(toy_data["covar_file"], sep="\t")
+def test_categorical_covariate_omits_reference_level(toy_cli_files):
+    covars = pd.read_csv(toy_cli_files["covar_file"], sep="\t")
     covars["site"] = ["A", "B"] * (len(covars) // 2)
-    covars[["#IID", "site"]].to_csv(toy_data["covar_file"], sep="\t", index=False)
+    covars[["#IID", "site"]].to_csv(toy_cli_files["covar_file"], sep="\t", index=False)
 
     Y, X, _, _ = load_pheno_and_covars(
-        toy_data["pheno_file"],
-        toy_data["covar_file"],
+        toy_cli_files["pheno_file"],
+        toy_cli_files["covar_file"],
         None,
         None,
         ["site"],
@@ -107,24 +115,24 @@ def test_categorical_covariate_omits_reference_level(toy_data):
     _prepare_x(X, Y.shape[0])
 
 
-def test_step2_toy(toy_data):
-    debug_dump_path = Path(toy_data["outdir"]).parent / "step2-debug.npz"
+def test_step2_toy(toy_cli_files):
+    debug_dump_path = Path(toy_cli_files["outdir"]).parent / "step2-debug.npz"
     result = runner.invoke(
         app,
         [
             "step2",
             "--plink-list",
-            toy_data["plink_list"],
+            toy_cli_files["plink_list"],
             "--lanc-list",
-            toy_data["lanc_list"],
+            toy_cli_files["lanc_list"],
             "--step1-prefix",
             "tests/data/step1_pred",
             "--outdir",
-            toy_data["outdir"],
+            toy_cli_files["outdir"],
             "--pheno-file",
-            toy_data["pheno_file"],
+            toy_cli_files["pheno_file"],
             "--covar-file",
-            toy_data["covar_file"],
+            toy_cli_files["covar_file"],
             "--p-het-threshold",
             "0",
             "--min-ac",
@@ -138,28 +146,28 @@ def test_step2_toy(toy_data):
         assert debug_dump["test_func_name"].item().endswith("qt_score_lanc")
 
 
-def test_allsteps_toy(toy_data):
+def test_allsteps_toy(toy_cli_files):
     result = runner.invoke(
         app,
         [
             "all-steps",
             "--plink-list",
-            toy_data["plink_list"],
+            toy_cli_files["plink_list"],
             "--lanc-list",
-            toy_data["lanc_list"],
+            toy_cli_files["lanc_list"],
             "--outdir",
-            toy_data["outdir"],
+            toy_cli_files["outdir"],
             "--pheno-file",
-            toy_data["pheno_file"],
+            toy_cli_files["pheno_file"],
             "--covar-file",
-            toy_data["covar_file"],
+            toy_cli_files["covar_file"],
             "--min-ac",
             "1",
         ],
     )
     assert result.exit_code == 0
 
-    parquet_files = sorted(Path(toy_data["outdir"]).glob("trait*/*.parquet"))
+    parquet_files = sorted(Path(toy_cli_files["outdir"]).glob("trait*/*.parquet"))
     assert len(parquet_files) == 4
     for parquet_file in parquet_files:
         table = pq.read_table(parquet_file)
@@ -169,25 +177,25 @@ def test_allsteps_toy(toy_data):
         assert set(table.column("CHR").to_pylist()) == {"20", "21", "22"}
 
 
-def test_step2_binary_release_smoke(toy_data):
-    pheno = pd.read_csv(toy_data["pheno_file"], sep="\t")
+def test_step2_binary_release_smoke(toy_cli_files):
+    pheno = pd.read_csv(toy_cli_files["pheno_file"], sep="\t")
     pheno["trait0"] = (pheno["trait0"] > pheno["trait0"].median()).astype(int)
-    pheno.to_csv(toy_data["pheno_file"], sep="\t", index=False)
+    pheno.to_csv(toy_cli_files["pheno_file"], sep="\t", index=False)
 
     result = runner.invoke(
         app,
         [
             "step2",
             "--plink-list",
-            toy_data["plink_list"],
+            toy_cli_files["plink_list"],
             "--lanc-list",
-            toy_data["lanc_list"],
+            toy_cli_files["lanc_list"],
             "--outdir",
-            toy_data["outdir"],
+            toy_cli_files["outdir"],
             "--pheno-file",
-            toy_data["pheno_file"],
+            toy_cli_files["pheno_file"],
             "--covar-file",
-            toy_data["covar_file"],
+            toy_cli_files["covar_file"],
             "--pheno",
             "trait0",
             "--trait-type",
@@ -198,7 +206,7 @@ def test_step2_binary_release_smoke(toy_data):
     )
     assert result.exit_code == 0, result.stdout
 
-    parquet_files = sorted(Path(toy_data["outdir"]).glob("trait0/*.parquet"))
+    parquet_files = sorted(Path(toy_cli_files["outdir"]).glob("trait0/*.parquet"))
     assert parquet_files
     table = pq.read_table(parquet_files[0])
     assert table.num_rows > 0

@@ -1,3 +1,0 @@
-example_chr20
-example_chr21
-example_chr22

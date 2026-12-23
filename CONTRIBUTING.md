@@ -15,7 +15,8 @@ uv run pytest                # tests (run from the repository root)
 ```
 
 The tests keep compiled JAX kernels in `.jax_cache/` (see `tests/conftest.py`), so the
-first run is slower than later ones. Delete the folder to clear it.
+first run is slower than later ones. Delete the folder to clear it. `tests/README.md`
+explains what each test file protects and when to add or remove a test.
 
 CI runs lint, the format check, the type check, tests, and a wheel smoke test on every
 push to `main` and `develop` and on pull requests.

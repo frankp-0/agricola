@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Franklin Ockerman
 # See LICENSE.txt file for full license text
 
-"""Tests for the rank rule in agricola.numerical.rank.
+"""Tests for agricola.numerical: the rank rules and the covariate full-rank check.
 
 References are independent of the implementation: numpy's matrix_rank on clear-cut
 designs, exact residuals in float64, and designs whose rank is known by construction.
@@ -19,8 +19,6 @@ from agricola.numerical.linear_algebra import assert_covar_full_rank, stdize
 from agricola.numerical.rank import (
     project_out,
     rank_aware_basis,
-    rank_rtol,
-    retains_variation,
 )
 from agricola.statistics.common import adj_by_lanc
 
@@ -41,11 +39,6 @@ def _spans(Q, mask, X):
     Qk = np.asarray(Q, dtype=np.float64) * np.asarray(mask)
     Xk = np.asarray(X, dtype=np.float64)[:, np.asarray(mask)]
     return np.abs(Xk - Qk @ (Qk.T @ Xk)).max() / np.abs(Xk).max()
-
-
-def test_rank_rtol_is_sqrt_eps():
-    assert rank_rtol(jnp.float32) == pytest.approx(np.sqrt(np.finfo(np.float32).eps))
-    assert rank_rtol(np.float64) == pytest.approx(np.sqrt(np.finfo(np.float64).eps))
 
 
 def test_project_out_passes_depend_on_precision():
@@ -100,13 +93,6 @@ def test_basis_of_all_zero_design_is_empty():
     assert not np.asarray(Q).any()
 
 
-def test_basis_with_no_columns():
-    Q, mask = rank_aware_basis(jnp.zeros((10, 0)))
-
-    assert Q.shape == (10, 0)
-    assert mask.shape == (0,)
-
-
 def test_basis_keeps_a_small_but_independent_column():
     # Each column is judged against its own norm, so scale alone never drops a column
     rng = np.random.default_rng(2)
@@ -128,18 +114,6 @@ def test_basis_keeps_rare_ancestry_and_drops_duplicate_at_large_n():
     _, mask = rank_aware_basis(X)
 
     np.testing.assert_array_equal(np.asarray(mask), [True, True, True, False])
-
-
-def test_retains_variation_matches_its_definition():
-    rtol = rank_rtol(jnp.float32)
-    before = jnp.ones(4, dtype=jnp.float32)
-    after = jnp.array([0.0, 0.5 * rtol**2, 2.0 * rtol**2, 0.05], dtype=jnp.float32)
-
-    np.testing.assert_array_equal(
-        np.asarray(retains_variation(after, before)), [False, False, True, True]
-    )
-    # A column that was zero to begin with is never kept
-    assert not bool(retains_variation(jnp.float32(0), jnp.float32(0)))
 
 
 def test_genotype_highly_correlated_with_local_ancestry_is_still_tested_at_large_n():

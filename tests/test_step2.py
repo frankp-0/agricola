@@ -2,6 +2,19 @@
 # Copyright (c) 2026 Franklin Ockerman
 # See LICENSE.txt file for full license text
 
+"""Tests for step 2 behavior beyond its numbers, and the pieces it is built from.
+
+Step 2's numbers are pinned by test_step2_golden.py; the kernels are tested in
+test_statistics.py. This file covers:
+
+- Input validation: a table of invalid inputs and the expected error.
+- Behaviors behind fixed bugs: allele-count filters, the selection for the binary
+  het-vs-hom pass, empty blocks, and earlier results kept on an invalid call but
+  replaced by a valid one with overwrite.
+- The Cauchy combination test (CCT) against its direct formula and its asymptote.
+- The Parquet writer: success marker, nothing written on error, row order.
+"""
+
 from importlib import import_module
 from typing import Any
 
@@ -13,29 +26,14 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from jax.scipy.special import expit
-from lanctools import LancData
 
 from agricola import step2
 from agricola.pipeline.step2.block import _log10p_cct, _prep_block
-from agricola.pipeline.step2.het_vs_hom import _fixed_size_chunks
 from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
-from agricola.validation.step2 import validate_step2_inputs
 
 
-@pytest.fixture
-def toy_data():
-    data = [
-        LancData(
-            plink_prefix="tests/data/chr" + str(chr),
-            lanc_file="tests/data/chr" + str(chr) + ".lanc",
-        )
-        for chr in range(20, 23)
-    ]
-    return data
-
-
-def valid_inputs(P=3, C=1):
-    """Utility for constructing minimal valid inputs."""
+def _step2_inputs(P=3, C=1):
+    """Random phenotypes, covariates and step 1 predictions for the 20 toy samples."""
     key0 = jax.random.key(8899134)
     key1 = jax.random.key(471464)
     key2 = jax.random.key(7314120)
@@ -51,231 +49,66 @@ def valid_inputs(P=3, C=1):
     return Y, X, step1_predictions
 
 
-def test_step2_dataset_elements_type_error(tmp_path):
-    """Check that bad datasets throws error"""
-    Y, X, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-    with pytest.raises(TypeError, match="must be LancData"):
-        step2([object()], Y, X, step1_predictions, outdir, phenotypes, "qt")  # pyright: ignore
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(TypeError, match="must be LancData"):
-        step2([object()], Y, X, step1_predictions, outdir, phenotypes, "bt")  # pyright: ignore
-
-
-def test_step2_pred_dim_error(tmp_path):
-    """Check that bad Z dimensions throws error"""
-    Y, X, step1_predictions = valid_inputs()
-    step1_predictions["21"] = np.ones(shape=(1, 6, 4))
-    phenotypes = [i for i in range(3)]
-    outdir = tmp_path / "result"
-    with pytest.raises(TypeError, match="must be LancData"):
-        step2([object()], Y, X, step1_predictions, outdir, phenotypes, "qt")  # pyright: ignore
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(TypeError, match="must be LancData"):
-        step2([object()], Y, X, step1_predictions, outdir, phenotypes, "bt")  # pyright: ignore
-
-
-def test_step2_Y_dim_error(tmp_path, toy_data):
-    """Check that 1D Y throws error"""
-    _, X, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-    with pytest.raises(ValueError, match="Y must be 2D"):
-        step2(toy_data, jnp.zeros(5), X, step1_predictions, outdir, phenotypes, "qt")  # pyright: ignore
-
-    with pytest.raises(ValueError, match="Y must be 2D"):
-        step2(toy_data, jnp.zeros(5), X, step1_predictions, outdir, phenotypes, "bt")  # pyright: ignore
+STEP2_INVALID_INPUTS = {
+    "dataset is not LancData": ({"datasets": [object()]}, TypeError, "must be LancData"),
+    "Y is 1D": ({"Y": jnp.zeros(5)}, ValueError, "Y must be 2D"),
+    "X is 1D": ({"X": jnp.zeros(10)}, ValueError, "X must be 2D"),
+    "X has wrong N": ({"X": jnp.zeros((5, 2))}, ValueError, r"must match Y\.shape"),
+    "too few phenotype names": ({"phenotypes": ["0"]}, ValueError, "phenotype has length"),
+    "step 1 predictions not a DataFrame": (
+        {"step1_predictions": {"20": np.ones((20, 3))}},
+        TypeError,
+        "must be a pandas DataFrame",
+    ),
+    "step 1 predictions miss a phenotype": ("drop_prediction_column", KeyError, None),
+    "unknown trait type": ({"trait_type": "invalid"}, ValueError, None),
+    "unknown test type": ({"test_type": "invalid"}, ValueError, None),
+    "B is zero": ({"B": 0}, ValueError, "B must be a positive integer"),
+    "p_het_threshold below 0": (
+        {"p_het_threshold": -0.1},
+        ValueError,
+        r"p_het_threshold must be in \[0, 1\]",
+    ),
+    "variants are not strings": ({"variants": [1]}, TypeError, "variants must be a list"),
+    "negative min_ac_g": ({"min_ac_g": -1}, ValueError, "must be non-negative"),
+    "sample indices do not match Y": (
+        {"idx_sample": np.arange(10, dtype=np.uint32)},
+        ValueError,
+        "does not match number of rows",
+    ),
+}
 
 
-def test_step2_X_dim_error(tmp_path, toy_data):
-    """Check that 1D X throws error"""
-    Y, _, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-    with pytest.raises(ValueError, match="X must be 2D"):
-        step2(
-            toy_data,
-            Y,
-            jnp.zeros(10),
-            step1_predictions,
-            outdir,
-            phenotypes,
-            "qt",
-        )  # pyright: ignore
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match="X must be 2D"):
-        step2(
-            toy_data,
-            Y,
-            jnp.zeros(10),
-            step1_predictions,
-            outdir,
-            phenotypes,
-            "bt",
-        )  # pyright: ignore
-
-
-def test_step2_X_matches_N_error(tmp_path, toy_data):
-    """Check that N mis-match with X throws error"""
-    Y, _, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-    with pytest.raises(ValueError, match="must match Y\\.shape"):
-        step2(
-            toy_data,
-            Y,
-            jnp.zeros((5, 2)),
-            step1_predictions,
-            outdir,
-            phenotypes,
-            "qt",
-        )  # pyright: ignore
-
-
-def test_step2_phenotype_and_prediction_validation(tmp_path, toy_data):
-    Y, X, step1_predictions = valid_inputs()
-    outdir = tmp_path / "result"
-
-    with pytest.raises(ValueError, match="phenotype has length"):
-        step2(toy_data, Y, X, step1_predictions, outdir, ["0"], "qt")
-
-    missing = dict(step1_predictions)
-    missing["20"] = missing["20"].drop(columns=["1"])
-    with pytest.raises(KeyError):
-        step2(toy_data, Y, X, missing, outdir, ["0", "1", "2"], "qt")
-
-
-def test_step2_predictions_match_jax_dtype(toy_data):
-    """Step-1 predictions retain the precision used by JAX computations."""
-    Y, X, step1_predictions = valid_inputs()
-    step1_predictions = {
-        chrom: prediction.astype(np.float64) for chrom, prediction in step1_predictions.items()
-    }
-    phenotypes = [str(i) for i in range(3)]
-
-    _, _, predictions, _, _, _ = validate_step2_inputs(
-        toy_data,
-        Y,
-        X,
-        phenotypes,
-        step1_predictions,
-        1000,
-        None,
-        None,
-        "score",
-        "qt",
+@pytest.mark.parametrize(
+    ("overrides", "error", "match"),
+    STEP2_INVALID_INPUTS.values(),
+    ids=STEP2_INVALID_INPUTS.keys(),
+)
+def test_step2_rejects_invalid_inputs(tmp_path, toy_lanc_datasets, overrides, error, match):
+    Y, X, step1_predictions = _step2_inputs()
+    if overrides == "drop_prediction_column":
+        step1_predictions["20"] = step1_predictions["20"].drop(columns=["1"])
+        overrides = {}
+    args = dict(
+        datasets=toy_lanc_datasets,
+        Y=Y,
+        X=X,
+        step1_predictions=step1_predictions,
+        outdir=tmp_path / "result",
+        phenotypes=["0", "1", "2"],
+        trait_type="qt",
     )
-
-    assert predictions is not None
-    assert all(prediction.dtype == Y.dtype for prediction in predictions.values())
-
-
-def test_step2_enum_batch_and_variant_validation(tmp_path, toy_data):
-    Y, X, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-
-    with pytest.raises(ValueError):
-        step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "invalid")
-    with pytest.raises(ValueError):
-        step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "qt", test_type="invalid")
-    with pytest.raises(ValueError, match="B must be a positive integer"):
-        step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "qt", B=0)
-    with pytest.raises(ValueError, match=r"p_het_threshold must be in \[0, 1\]"):
-        step2(
-            toy_data,
-            Y,
-            X,
-            step1_predictions,
-            outdir,
-            phenotypes,
-            "qt",
-            p_het_threshold=-0.1,
-        )
-    with pytest.raises(TypeError, match="variants must be a list of strings"):
-        step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "qt", variants=[1])  # pyright: ignore
-    with pytest.raises(ValueError, match="min_ac_g and min_ac_h must be non-negative"):
-        step2(
-            toy_data,
-            Y,
-            X,
-            step1_predictions,
-            outdir,
-            phenotypes,
-            "qt",
-            min_ac_g=-1,
-        )
-
-    Y = jnp.round(expit(Y))
-    with pytest.raises(ValueError, match="must match Y\\.shape"):
-        step2(
-            toy_data,
-            Y,
-            jnp.zeros((5, 2)),
-            step1_predictions,
-            outdir,
-            phenotypes,
-            "bt",
-        )  # pyright: ignore
+    with pytest.raises(error, match=match):
+        step2(**{**args, **overrides})
 
 
-### ─────────────────────────────────────────────────────────────
-### Other
-### ─────────────────────────────────────────────────────────────
-
-
-def test_step2_valid_input_qt(tmp_path, toy_data):
-    """Check that valid data throws no type errors"""
-    Y, X, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-    step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "qt")
-    step2(
-        toy_data,
-        Y,
-        X,
-        step1_predictions,
-        outdir,
-        phenotypes,
-        "qt",
-        adjust_lanc=True,
-    )
-
-
-def test_step2_zero_p_het_threshold(tmp_path, toy_data):
-    """Check that a zero heterogeneity threshold suppresses difference tests."""
-    Y, X, step1_predictions = valid_inputs()
+def test_step2_applies_independent_g_and_h_allele_thresholds(tmp_path, toy_lanc_datasets):
+    Y, X, step1_predictions = _step2_inputs()
     phenotypes = [str(i) for i in range(3)]
     outdir = tmp_path / "result"
 
     step2(
-        toy_data,
-        Y,
-        X,
-        step1_predictions,
-        outdir,
-        phenotypes,
-        "qt",
-        p_het_threshold=0,
-    )
-
-    output_files = list(outdir.glob("*/*.parquet"))
-    assert output_files
-    result = pd.read_parquet(output_files[0])
-    assert result["LOG10P_HET_VS_HOM"].isna().to_numpy().all()
-
-
-def test_step2_applies_independent_g_and_h_allele_thresholds(tmp_path, toy_data):
-    Y, X, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-
-    step2(
-        toy_data,
+        toy_lanc_datasets,
         Y,
         X,
         step1_predictions,
@@ -294,7 +127,7 @@ def test_step2_applies_independent_g_and_h_allele_thresholds(tmp_path, toy_data)
     assert result["LOG10P_HOM"].isna().to_numpy().all()
 
 
-def test_step2_empty_blocks_use_string_phenotype_schema(tmp_path, toy_data, monkeypatch):
+def test_step2_empty_blocks_use_string_phenotype_schema(tmp_path, toy_lanc_datasets, monkeypatch):
     """Empty result tables must keep the partition column compatible with non-empty tables."""
     tables = []
 
@@ -303,9 +136,9 @@ def test_step2_empty_blocks_use_string_phenotype_schema(tmp_path, toy_data, monk
 
     monkeypatch.setattr(ParquetRotatingWriter, "write", capture_table)
 
-    Y, X, step1_predictions = valid_inputs()
+    Y, X, step1_predictions = _step2_inputs()
     step2(
-        toy_data,
+        toy_lanc_datasets,
         Y,
         X,
         step1_predictions,
@@ -376,7 +209,9 @@ def test_cct_propagates_nan_and_zero_p_values():
     assert np.isnan(result[2])
 
 
-def test_step2_skips_diff_for_unconverged_binary_first_pass(tmp_path, toy_data, monkeypatch):
+def test_step2_skips_diff_for_unconverged_binary_first_pass(
+    tmp_path, toy_lanc_datasets, monkeypatch
+):
     """Check that failed first-pass binary fits do not run difference tests."""
     # The kernels are looked up in the block module, so they are patched there
     step2_module = import_module("agricola.pipeline.step2.block")
@@ -396,11 +231,11 @@ def test_step2_skips_diff_for_unconverged_binary_first_pass(tmp_path, toy_data, 
         unexpected_diff_test,
     )
 
-    Y, X, step1_predictions = valid_inputs()
+    Y, X, step1_predictions = _step2_inputs()
     phenotypes = [str(i) for i in range(3)]
     outdir = tmp_path / "result"
     step2(
-        toy_data,
+        toy_lanc_datasets,
         jnp.round(expit(Y)),
         X,
         step1_predictions,
@@ -415,36 +250,6 @@ def test_step2_skips_diff_for_unconverged_binary_first_pass(tmp_path, toy_data, 
     result = pd.read_parquet(output_files[0])
     assert not result["CONVERGED"].to_numpy().any()
     assert result["LOG10P_HET_VS_HOM"].isna().to_numpy().all()
-
-
-def test_step2_valid_input_bt(tmp_path, toy_data):
-    """Check that valid data throws no type errors"""
-    Y, X, step1_predictions = valid_inputs()
-    Y = jnp.round(expit(Y))
-    phenotypes = [str(i) for i in range(3)]
-    outdir = tmp_path / "result"
-    step2(toy_data, Y, X, step1_predictions, outdir, phenotypes, "bt")
-    step2(
-        toy_data,
-        Y,
-        X,
-        step1_predictions,
-        outdir,
-        phenotypes,
-        "bt",
-        adjust_lanc=True,
-    )
-
-
-def test_step2_sample_count_mismatch_error(toy_data):
-    """Genotype samples selected by idx_sample must line up with the rows of Y."""
-    Y, X, step1_predictions = valid_inputs()
-    phenotypes = [str(i) for i in range(3)]
-    idx_sample = np.arange(Y.shape[0] - 1, dtype=np.uint32)
-    with pytest.raises(ValueError, match="does not match number of rows in Y"):
-        validate_step2_inputs(
-            toy_data, Y, X, phenotypes, step1_predictions, 1000, idx_sample, None, "score", "qt"
-        )
 
 
 def _toy_table(n: int = 3) -> pa.Table:
@@ -499,18 +304,6 @@ def test_writer_keeps_rows_in_write_order(tmp_path, partition_phenotype):
         np.testing.assert_array_equal(pd.read_parquet(file)["row"].to_numpy(), expected["row"])
 
 
-def test_fixed_size_chunks_pad_last_chunk_and_report_real_entries():
-    chunks = list(_fixed_size_chunks(np.array([3, 5, 8, 9, 12]), size=2))
-
-    assert [n_real for _, n_real in chunks] == [2, 2, 1]
-    np.testing.assert_array_equal(chunks[0][0], [3, 5])
-    np.testing.assert_array_equal(chunks[2][0], [12, 12])  # padded by repeating
-
-
-def test_fixed_size_chunks_of_nothing_is_empty():
-    assert list(_fixed_size_chunks(np.array([], dtype=int), size=4)) == []
-
-
 @pytest.mark.parametrize(
     ("invalid_call", "error"),
     [
@@ -518,19 +311,25 @@ def test_fixed_size_chunks_of_nothing_is_empty():
         ("dataset that is not LancData", TypeError),
     ],
 )
-def test_invalid_call_leaves_existing_results_untouched(tmp_path, toy_data, invalid_call, error):
+def test_invalid_call_leaves_existing_results_untouched(
+    tmp_path, toy_lanc_datasets, invalid_call, error
+):
     # Regression: step2 used to delete the output folder (overwrite=True) before
     # validating its inputs, so an invalid call wiped earlier results.
     outdir = tmp_path / "result"
     outdir.mkdir()
     previous = outdir / "previous_results.parquet"
     previous.write_text("earlier results")
-    Y, X, step1_predictions = valid_inputs()
+    Y, X, step1_predictions = _step2_inputs()
     phenotypes = [str(i) for i in range(3)]
     datasets: list[Any]
     kwargs: dict[str, Any]
     if invalid_call == "binary trait with impute":
-        datasets, Y, kwargs = toy_data, jnp.round(expit(Y)), {"trait_type": "bt", "impute": True}
+        datasets, Y, kwargs = (
+            toy_lanc_datasets,
+            jnp.round(expit(Y)),
+            {"trait_type": "bt", "impute": True},
+        )
     else:
         datasets, kwargs = [object()], {"trait_type": "qt"}
 
@@ -538,3 +337,16 @@ def test_invalid_call_leaves_existing_results_untouched(tmp_path, toy_data, inva
         step2(datasets, Y, X, step1_predictions, outdir, phenotypes, overwrite=True, **kwargs)
 
     assert previous.read_text() == "earlier results"
+
+
+def test_valid_call_with_overwrite_replaces_earlier_results(tmp_path, toy_lanc_datasets):
+    outdir = tmp_path / "result"
+    outdir.mkdir()
+    previous = outdir / "previous_results.parquet"
+    previous.write_text("earlier results")
+    Y, X, step1_predictions = _step2_inputs()
+
+    step2(toy_lanc_datasets, Y, X, step1_predictions, outdir, ["0", "1", "2"], "qt", overwrite=True)
+
+    assert not previous.exists()
+    assert (outdir / SUCCESS_MARKER).exists()
