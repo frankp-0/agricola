@@ -24,7 +24,7 @@ from lanctools import LancData
 
 from ...numerical.linear_algebra import stdize
 from ...types import TestType, TraitType
-from ...validation.inputs import validate_step2_inputs
+from ...validation.step2 import validate_step2_inputs
 from ..progress import ProgressReporter
 from ..writer import ParquetRotatingWriter
 from .block import _block_results, _dump_test_func_call, _kernel_call, _load_block, _results_table

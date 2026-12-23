@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from agricola.cli import app
 from agricola.cli.data import load_lanc_data, load_pheno_and_covars, load_samples
-from agricola.validation.inputs import _prepare_x
+from agricola.validation.common import _prepare_x
 
 runner = CliRunner()
 

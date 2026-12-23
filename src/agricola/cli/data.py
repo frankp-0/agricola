@@ -19,6 +19,11 @@ if TYPE_CHECKING:
     from pandas import DataFrame
 
 
+def list_from_csv(arg: str | None) -> list[str] | None:
+    """Split a comma-separated option value into stripped items, or None if not given."""
+    return None if arg is None else [x.strip() for x in arg.split(",")]
+
+
 def load_variants(path: str | None) -> list[str] | None:
     """Variant IDs listed one per line in a file, or None if no file is given."""
     if path is None:

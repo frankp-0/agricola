@@ -26,7 +26,7 @@ from ...io.genotypes import PgenData
 from ...io.variants import get_variant_indices, group_variant_indices_by_chromosome
 from ...models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
 from ...numerical.linear_algebra import stdize
-from ...validation.inputs import validate_level0_inputs
+from ...validation.step1 import validate_level0_inputs
 from ..progress import ProgressReporter
 
 logger = logging.getLogger(__name__)
@@ -229,17 +229,17 @@ def level0(
             with ProgressReporter(n_blocks, "block", logger, desc=f"chr{chrom}") as pbar:
                 for block in blocks:
                     Z_block = _level0_block(
-                        ds,
-                        Y,
-                        Q,
-                        train_mask,
-                        test_mask,
-                        idx_sample,
-                        block,
-                        h2_prior,
-                        M,
-                        B,
-                        memory_mode,
+                        dataset=ds,
+                        Y=Y,
+                        Q=Q,
+                        train_mask=train_mask,
+                        test_mask=test_mask,
+                        idx_sample=idx_sample,
+                        block=block,
+                        h2_prior=h2_prior,
+                        M=M,
+                        B=B,
+                        memory_mode=memory_mode,
                     )
                     Zs[:, :, col0 : col0 + K] = Z_block
                     col0 += K

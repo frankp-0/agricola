@@ -19,7 +19,7 @@ from agricola import step2
 from agricola.pipeline.step2.block import _log10p_cct, _prep_block
 from agricola.pipeline.step2.het_vs_hom import _fixed_size_chunks
 from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
-from agricola.validation.inputs import validate_step2_inputs
+from agricola.validation.step2 import validate_step2_inputs
 
 
 @pytest.fixture

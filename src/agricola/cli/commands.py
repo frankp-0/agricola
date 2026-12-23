@@ -16,13 +16,13 @@ from typing import Annotated
 import typer
 
 from .data import (
+    list_from_csv,
     load_lanc_data,
     load_pgen_data,
     load_pheno_and_covars,
     load_samples,
     load_variants,
 )
-from .formatting import get_options_msg, list_from_csv
 from .options import (
     DEFAULT_H2_PRIORS,
     AdjustLanc,
@@ -67,6 +67,7 @@ from .options import (
     Verbose,
 )
 from .runtime import (
+    get_options_msg,
     get_version,
     logger,
     print_welcome,

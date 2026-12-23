@@ -28,6 +28,14 @@ def get_version() -> str:
         return "unknown"
 
 
+def get_options_msg(options: dict[str, str]) -> str:
+    """Format a command's option values for the debug log, one per line."""
+    option_msg = ["Command options:"]
+    for key, value in options.items():
+        option_msg.append(f"  {key} = {value}")
+    return "\n".join(option_msg) + "\n"
+
+
 def print_welcome() -> None:
     """Print the agricola banner with its version."""
     console.print(

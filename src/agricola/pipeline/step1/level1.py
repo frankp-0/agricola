@@ -32,7 +32,7 @@ from ...models.logistic import (
 from ...models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
 from ...numerical.linear_algebra import stdize
 from ...types import TraitType
-from ...validation.inputs import validate_level1_inputs
+from ...validation.step1 import validate_level1_inputs
 from ..progress import ProgressReporter
 
 logger = logging.getLogger(__name__)
@@ -351,30 +351,36 @@ def level1(
 
                 if not loocv:
                     loco_p, all_p = _ridge_cv_bt(
-                        Z,
-                        Y[:, p],
-                        train_mask,
-                        test_mask,
-                        offset,
-                        observed,
-                        h2_prior,
-                        n_blocks,
-                        memory_mode,
+                        Z=Z,
+                        Y=Y[:, p],
+                        train_mask=train_mask,
+                        test_mask=test_mask,
+                        offset=offset,
+                        observed=observed,
+                        h2_prior=h2_prior,
+                        n_blocks=n_blocks,
+                        memory_mode=memory_mode,
                     )
                 else:
                     loco_p, all_p = _ridge_loocv_bt(
-                        Z, Y[:, p], offset, observed, h2_prior, n_blocks, memory_mode
+                        Z=Z,
+                        Y=Y[:, p],
+                        offset=offset,
+                        observed=observed,
+                        h2_prior=h2_prior,
+                        n_blocks=n_blocks,
+                        memory_mode=memory_mode,
                     )
 
             else:
                 loco_p, all_p = _ridge_cv_qt(
-                    Z,
-                    Y[:, p],
-                    train_mask,
-                    test_mask,
-                    h2_prior,
-                    n_blocks,
-                    memory_mode,
+                    Z=Z,
+                    Y=Y[:, p],
+                    train_mask=train_mask,
+                    test_mask=test_mask,
+                    h2_prior=h2_prior,
+                    n_blocks=n_blocks,
+                    memory_mode=memory_mode,
                 )
 
             loco_arr[:, p, :] = loco_p
