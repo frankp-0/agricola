@@ -2,6 +2,17 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.7.6] - 2026-12-23
+
+[v1.7.6]: https://github.com/frankp-0/agricola/compare/v1.7.5...v1.7.6
+
+### Fixed
+
+- Step 1 level 1 for binary traits now scales the ridge penalties by 3/pi^2, as regenie
+  does: for logistic ridge the penalty is the inverse prior variance of the effects on the
+  logit scale, where the residual variance is pi^2/3. Binary-trait step 1 predictions
+  change.
+
 ## [v1.7.5] - 2026-12-23
 
 [v1.7.5]: https://github.com/frankp-0/agricola/compare/v1.7.4...v1.7.5
