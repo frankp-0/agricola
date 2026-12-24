@@ -6,8 +6,9 @@
 
 - Stored outputs: level 0 and level 1 predictions on the toy data are compared with
   files in tests/data/level0 and tests/data/level1. They catch any change in results.
-- Independent references: the binary cross-validation criterion against the Bernoulli
-  log-likelihood, and missing binary phenotypes against a complete-case fit.
+- Independent references: the level 1 penalties against regenie's formulas, the binary
+  cross-validation criterion against the Bernoulli log-likelihood, and missing binary
+  phenotypes against a complete-case fit.
 - Input validation: one table per level of invalid inputs and the expected error.
 """
 
@@ -21,7 +22,7 @@ from jax.scipy.special import expit
 
 from agricola.pipeline.step1.cross_validation import get_cv_mask
 from agricola.pipeline.step1.level0 import level0
-from agricola.pipeline.step1.level1 import _bt_cv_loglik, level1
+from agricola.pipeline.step1.level1 import _bt_cv_loglik, _ridge_penalties, level1
 
 
 def _level0_inputs(P=3, K=5, C=1, H=4):
@@ -151,6 +152,19 @@ def test_level1_bt_matches_stored_output(loocv, stored):
             actual = result[chrom][pheno]
             expected = np.load(f"tests/data/level1/{stored}")[f"{chrom}_{pheno}"]
             np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
+
+
+def test_level1_penalties_follow_regenie():
+    """Penalties as in regenie's Step1_Models.cpp: m * (1 - h2) / h2 for ridge, scaled by
+    3 / pi^2 for logistic ridge, where the logit-scale residual variance is pi^2 / 3."""
+    h2 = jnp.array([0.01, 0.255, 0.5, 0.745, 0.99])
+    m = 415
+    expected_ridge = m * (1 - np.asarray(h2)) / np.asarray(h2)
+
+    np.testing.assert_allclose(_ridge_penalties(h2, m), expected_ridge, rtol=1e-6)
+    np.testing.assert_allclose(
+        _ridge_penalties(h2, m, logistic=True), expected_ridge * 3 / np.pi**2, rtol=1e-6
+    )
 
 
 def test_bt_cv_loglik_matches_bernoulli_loglik_with_offset():

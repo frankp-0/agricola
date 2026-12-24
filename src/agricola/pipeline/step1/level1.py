@@ -79,14 +79,21 @@ def _bt_cv_loglik(
     return np.sum(loglik_i, axis=0)
 
 
-def _ridge_penalties(h2_prior: Array, n_columns: int) -> Array:
+def _ridge_penalties(h2_prior: Array, n_columns: int, logistic: bool = False) -> Array:
     """Ridge penalty for each prior SNP heritability, (A,), as in regenie.
 
+    For a logistic (binary trait) model the penalty is the inverse prior variance of the
+    effects on the logit scale, where the residual variance is pi^2/3 rather than 1, so it
+    is scaled by 3/pi^2 (regenie, Step1_Models.cpp).
+
     Args:
-        h2_prior: Prior values for SNP heritability, (A,).
+        h2_prior: Prior values for SNP heritability, on the liability scale for binary
+            traits, (A,).
         n_columns: Number of level 0 prediction columns (blocks).
+        logistic: Whether the penalties are for a logistic ridge regression.
     """
-    return n_columns * (1 - h2_prior) / h2_prior
+    penalty = n_columns * (1 - h2_prior) / h2_prior
+    return penalty * 3 / np.pi**2 if logistic else penalty
 
 
 def _chromosome_mask(n_blocks: list[int], n_columns: int, dtype) -> NDArray:
@@ -219,7 +226,7 @@ def _ridge_cv_bt(
     train_mask = train_mask * observed[:, None]
 
     _, B = Z.shape
-    alphas = _ridge_penalties(h2_prior, B)
+    alphas = _ridge_penalties(h2_prior, B, logistic=True)
 
     if memory_mode == "lowest":
         beta = logistic_ridge_lowmem_folds(Z, Y, offset, train_mask, alphas)
@@ -262,7 +269,7 @@ def _ridge_loocv_bt(
         Both are on the linear predictor (logit) scale.
     """
     _, B = Z.shape
-    alphas = _ridge_penalties(h2_prior, B)
+    alphas = _ridge_penalties(h2_prior, B, logistic=True)
 
     beta = (
         logistic_ridge_loo_lowmem(Z, Y, offset, alphas, observed)
