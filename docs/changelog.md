@@ -2,6 +2,21 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.9.0] - 2026-12-27
+
+[v1.9.0]: https://github.com/frankp-0/agricola/compare/v1.8.0...v1.9.0
+
+### Changed
+
+- Step 2 chooses its block size from the memory available: `--block-size` (`step2`) and
+  `--block-size2` (`all-steps`) now default to the largest block that fits in half the
+  memory limit (a job scheduler or container limit, the machine's RAM, or GPU memory),
+  up to 1000 variants, and the chosen size is logged. A block needs about
+  200 bytes x samples x variants x phenotypes, so the old defaults (1000 and 500)
+  needed hundreds of GB for large cohorts. Smaller blocks are not slower while each
+  device has enough work. Setting `--block-size` still overrides it. Results can differ
+  from v1.8.0 at the rounding level.
+
 ## [v1.8.0] - 2026-12-27
 
 [v1.8.0]: https://github.com/frankp-0/agricola/compare/v1.7.6...v1.8.0
