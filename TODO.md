@@ -4,7 +4,8 @@
 
 ## Memory
 
-- Step 2: measure block memory at biobank scale ((N, B, K, P) arrays in `_prep_block`).
+- Step 2: store each block's genotypes once instead of once per phenotype (center them
+  inside the kernel), cutting the (N, B, K, P) inputs P-fold.
 
 ## Parallelism
 

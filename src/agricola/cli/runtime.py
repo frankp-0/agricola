@@ -79,7 +79,7 @@ def set_cpu_devices(devices: int | None) -> None:
 
     Args:
         devices: Number of CPU devices, or None for the number of CPU cores this
-            process may use (on Linux, this respects Slurm and other CPU limits).
+            process may use (on Linux, this respects job scheduler and container CPU limits).
     """
     import jax
 

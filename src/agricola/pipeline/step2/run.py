@@ -32,6 +32,7 @@ from .block import _block_results, _dump_test_func_call, _kernel_call, _load_blo
 from .config import Step2Config
 from .devices import run_on_devices
 from .het_vs_hom import _het_vs_hom
+from .memory import auto_block_size
 from .null_model import _blocks_by_chromosome, _loco_predictions, _null_model, _NullModel
 
 logger = logging.getLogger(__name__)
@@ -136,7 +137,7 @@ def step2(
     trait_type: str | TraitType = TraitType.QT,
     test_type: str | TestType = TestType.SCORE,
     chrom: str | None = None,
-    B: int = 1000,
+    B: int | None = None,
     min_ac: int = 1,
     idx_sample: ArrayLike | None = None,
     variants: list[str] | None = None,
@@ -168,7 +169,8 @@ def step2(
         trait_type: "qt" or "bt".
         test_type: "score" or "wald".
         chrom: Test only this chromosome, or None for all.
-        B: Maximum number of variants read and tested at once.
+        B: Number of variants read and tested at once, or None for the largest that
+            fits in memory (see `memory.py`).
         min_ac: Minimum minor allele count for both the ancestry-specific and the
             homogeneous columns, unless min_ac_g or min_ac_h is given.
         idx_sample: Rows of the .psam file to use, (N,), or None for all.
@@ -230,6 +232,10 @@ def step2(
             impute = True
     elif impute:
         raise ValueError("impute must be False for binary traits")
+    if B is None:
+        B = auto_block_size(Y.shape[0], Y.shape[1], n_devices)
+    # A block cannot use more devices than it has variants: padding would add work and memory
+    n_devices = min(n_devices, B)
 
     config = Step2Config(
         trait_type=trait_type_enum,

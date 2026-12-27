@@ -73,14 +73,14 @@ These are the non-global options for `step2`:
 | `--adjust-lanc` | | optional | Either `--adjust-lanc` or `--no-adjust-lanc` [default: `--adjust-lanc`] |
 | `--p-het-threshold` | FLOAT | optional | Report the heterogeneous-versus-homogeneous test only when `P_HET` is at most this value. [default: `1.0`] |
 | `--impute` | | optional | Either `--impute` or `--no-impute`. This must be `--no-impute` for binary traits. [default: `--no-impute`] |
-| `--block-size` | INTEGER | optional | Number of variants per block [default: 1000] |
+| `--block-size` | INTEGER | optional | Number of variants per block. Most users should leave this unset (see below) [default: the largest that fits in memory, up to 1000] |
 | `--min-ac` | INTEGER | optional | Legacy minimum allele count for both G (ancestry-deconvoluted genotype) and H (genotype) [default: 50] |
 | `--min-ac-g` | INTEGER | optional | Minimum allele count for ancestry-deconvoluted genotypes |
 | `--min-ac-h` | INTEGER | optional | Minimum allele count for the total genotype |
 | `--partition-phenotypes` | | optional | Whether to write output Parquet files into one folder per phenotype, e.g. `outdir/trait0/part-0_000000.parquet`. With many phenotypes this can produce very small files unless `--max-rows` is increased [default: `--partition-phenotypes`] |
 | `--max-rows` | INTEGER | optional | Maximum number of rows per phenotype to keep in memory before writing an output file. Defaults to 5000000 / number of phenotypes |
 | `--debug-dump-path` | TEXT | optional | Developer option: write the selected statistics kernel inputs for the first variant block to this `.npz` file |
-| `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split step 2 across. On Linux, the default counts only the CPU cores the job may use (e.g. its Slurm allocation) [default: all available] |
+| `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split step 2 across. On Linux, the default counts only the CPU cores the job may use (e.g. a job scheduler or container allocation) [default: all available] |
 
 !!! info
 
@@ -114,6 +114,15 @@ These are the non-global options for `step2`:
     The reported het-vs-hom p-values are conditional on passing the `P_HET`
     threshold.
 
+!!! info
+
+    Step 2 needs about 200 bytes × samples × variants per block × phenotypes of
+    memory for each block. By default the block size is the largest that fits in
+    half of the memory limit (a job scheduler or container limit if there is one,
+    otherwise the machine's RAM, or the GPU memory), up to 1000 variants; the chosen size is logged. Smaller blocks are
+    not slower as long as each device has enough work, so this keeps large cohorts
+    within memory without costing speed.
+
 !!! warning
 
     Plink2 and .lanc files must match, meaning you must
@@ -146,7 +155,7 @@ These are the non-global options for `all-steps`
 | `--p-het-threshold` | FLOAT | optional | Report the heterogeneous-versus-homogeneous test only when `P_HET` is at most this value. [default: `1.0`] |
 | `--impute` | | optional | Either `--impute` or `--no-impute`. This must be `--no-impute` for binary traits. [default: `--no-impute`] |
 | `--block-size1` | INTEGER | optional | Number of variants per block in step 1 [default: 1000] |
-| `--block-size2` | INTEGER | optional | Number of variants per block in step 2 [default: 500] |
+| `--block-size2` | INTEGER | optional | Number of variants per block in step 2. Most users should leave this unset (see the `step2` notes) [default: the largest that fits in memory, up to 1000] |
 | `--min-ac` | INTEGER | optional | Legacy minimum allele count for both G (ancestry-deconvoluted genotype) and H (genotype) [default: 50] |
 | `--min-ac-g` | INTEGER | optional | Minimum allele count for ancestry-deconvoluted genotypes |
 | `--min-ac-h` | INTEGER | optional | Minimum allele count for the total genotype |
@@ -156,7 +165,7 @@ These are the non-global options for `all-steps`
 | `--memory-mode` | TEXT | optional | Memory strategy for binary-trait level 1 in step 1: `standard` (all penalties and folds at once), `low` (one penalty at a time), or `lowest` (one penalty and fold at a time). Quantitative traits always use the fast fold-sum ridge [default: `standard`] |
 | `--partition-phenotypes` | | optional | Whether to write output Parquet files into one folder per phenotype, e.g. `outdir/trait0/part-0_000000.parquet`. With many phenotypes this can produce very small files unless `--max-rows` is increased [default: `--partition-phenotypes`] |
 | `--max-rows` | INTEGER | optional | Maximum number of rows per phenotype to keep in memory before writing an output file. Defaults to 5000000 / number of phenotypes |
-| `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split step 2 across. On Linux, the default counts only the CPU cores the job may use (e.g. its Slurm allocation) [default: all available] |
+| `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split step 2 across. On Linux, the default counts only the CPU cores the job may use (e.g. a job scheduler or container allocation) [default: all available] |
 
 !!! info
 

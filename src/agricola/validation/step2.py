@@ -27,7 +27,7 @@ def validate_step2_inputs(
     X: ArrayLike | None,
     phenotypes: list[str],
     step1_predictions: dict[str, pd.DataFrame] | None,
-    B: int,
+    B: int | None,
     idx_sample: ArrayLike | None,
     variants: list[str] | None,
     test_type: str | TestType,
@@ -84,7 +84,8 @@ def validate_step2_inputs(
 
         if N_pred != N:
             raise ValueError(f"step1_predictions arrays have N={N_pred} but Y has N={N}")
-    _validate_b(B)
+    if B is not None:
+        _validate_b(B)
     _validate_variants(variants)
     N_pgen = datasets[0].pgen.get_raw_sample_ct()
     if idx_sample is not None:

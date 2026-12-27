@@ -8,7 +8,8 @@ Step 2's numbers are pinned by test_step2_golden.py; the kernels are tested in
 test_statistics.py. This file covers:
 
 - Input validation: a table of invalid inputs and the expected error.
-- Splitting blocks across devices changes results only by rounding.
+- Splitting blocks across devices, and the block size, change results only by rounding.
+- The automatic block size fits half the memory limit, including a job's cgroup limit.
 - Missing genotype calls are imputed from their haplotype's ancestry.
 - Behaviors behind fixed bugs: allele-count filters, the selection for the binary
   het-vs-hom pass, empty blocks, and earlier results kept on an invalid call but
@@ -33,6 +34,8 @@ from agricola import step2
 from agricola.io.genotypes import deconvolve
 from agricola.pipeline.step2.block import _log10p_cct, _prep_block
 from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
+
+memory = import_module("agricola.pipeline.step2.memory")
 
 
 def _step2_inputs(P=3, C=1):
@@ -106,18 +109,19 @@ def test_step2_rejects_invalid_inputs(tmp_path, toy_lanc_datasets, overrides, er
 
 
 @pytest.mark.parametrize(("trait_type", "test_type"), [("qt", "wald"), ("bt", "score")])
-def test_step2_results_do_not_depend_on_device_count(
+def test_step2_results_do_not_depend_on_block_size_or_device_count(
     tmp_path, toy_lanc_datasets, trait_type, test_type
 ):
-    """One device and three (see conftest.py) give the same rows and, up to rounding, the
-    same numbers. Blocks of 7 variants are padded to 9 for three devices. Runs in float64,
-    because in float32 rounding can move log10 p-values near 0 by more than a tolerance."""
+    """Blocks of 7 variants on one device, the same on three (see conftest.py), and the
+    automatic block size on three give the same rows and, up to rounding, the same
+    numbers. Blocks of 7 are padded to 9 for three devices. Runs in float64, because in
+    float32 rounding can move log10 p-values near 0 by more than a tolerance."""
     Y, X, step1_predictions = _step2_inputs()
     if trait_type == "bt":
         Y = jnp.round(expit(Y))
     results = {}
-    for devices in (1, 3):
-        outdir = tmp_path / str(devices)
+    for B, devices in ((7, 1), (7, 3), (None, 3)):
+        outdir = tmp_path / f"{B}_{devices}"
         with jax.enable_x64(True):
             step2(
                 toy_lanc_datasets,
@@ -128,16 +132,61 @@ def test_step2_results_do_not_depend_on_device_count(
                 ["0", "1", "2"],
                 trait_type,
                 test_type,
-                B=7,
+                B=B,
                 partition_phenotype=False,
                 devices=devices,
             )
-        results[devices] = pd.read_parquet(outdir)
+        results[B, devices] = pd.read_parquet(outdir)
 
-    one, three = results[1], results[3]
-    numbers = [c for c in one.columns if one[c].dtype.kind == "f"]
-    pd.testing.assert_frame_equal(one.drop(columns=numbers), three.drop(columns=numbers))
-    np.testing.assert_allclose(one[numbers], three[numbers], rtol=1e-10, atol=1e-12, equal_nan=True)
+    # Rows are written block by block, so the block size changes their order
+    numbers = [c for c in results[7, 1].columns if results[7, 1][c].dtype.kind == "f"]
+    labels = [c for c in results[7, 1].columns if c not in numbers]
+    results = {k: v.sort_values(labels, ignore_index=True) for k, v in results.items()}
+    reference = results[7, 1]
+    for other in (results[7, 3], results[None, 3]):
+        pd.testing.assert_frame_equal(reference.drop(columns=numbers), other.drop(columns=numbers))
+        np.testing.assert_allclose(
+            reference[numbers], other[numbers], rtol=1e-10, atol=1e-12, equal_nan=True
+        )
+
+
+@pytest.mark.parametrize(
+    ("limit", "n_samples", "n_phenotypes", "n_devices", "expected"),
+    [
+        (16e9, 10_000, 3, 3, 999),  # plentiful: the maximum, a multiple of the devices
+        (16e9, 500_000, 10, 8, 8),  # 0.5 * 16e9 / (200 * 500,000 * 10) = 8
+        (16e9, 500_000, 10, 3, 6),  # 8 fit, rounded down to a multiple of 3
+        (6e9, 500_000, 10, 8, 3),  # fewer fit than devices: no rounding
+        (1e9, 500_000, 10, 8, 1),  # not even one fits: still one variant
+    ],
+)
+def test_auto_block_size_fits_half_the_memory_limit(
+    monkeypatch, limit, n_samples, n_phenotypes, n_devices, expected
+):
+    monkeypatch.setattr(memory, "_memory_limit", lambda: int(limit))
+    assert memory.auto_block_size(n_samples, n_phenotypes, n_devices) == expected
+
+
+def test_cgroup_memory_limit_reads_the_smallest_limit_on_any_ancestor(tmp_path):
+    """A job scheduler or container may set the limit on an ancestor of the process's
+    cgroup (v2), or in the separate memory hierarchy (v1). "max" means no limit."""
+    v2 = tmp_path / "v2"
+    (v2 / "jobs/job_1/step_0").mkdir(parents=True)
+    (v2 / "memory.max").write_text("max\n")
+    (v2 / "jobs/job_1/memory.max").write_text("8000000000\n")
+    (v2 / "jobs/job_1/step_0/memory.max").write_text("max\n")
+    proc = tmp_path / "cgroup_v2"
+    proc.write_text("0::/jobs/job_1/step_0\n")
+    assert memory._cgroup_memory_limit(proc, v2) == 8_000_000_000
+
+    v1 = tmp_path / "v1"
+    (v1 / "memory/jobs/job_1").mkdir(parents=True)
+    (v1 / "memory/jobs/job_1/memory.limit_in_bytes").write_text("4000000000\n")
+    proc = tmp_path / "cgroup_v1"
+    proc.write_text("4:cpu,cpuacct:/jobs/job_1\n5:memory:/jobs/job_1\n")
+    assert memory._cgroup_memory_limit(proc, v1) == 4_000_000_000
+
+    assert memory._cgroup_memory_limit(tmp_path / "missing", v1) is None
 
 
 def test_step2_applies_independent_g_and_h_allele_thresholds(tmp_path, toy_lanc_datasets):

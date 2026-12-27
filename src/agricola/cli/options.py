@@ -132,6 +132,14 @@ TraitType = Annotated[str, typer.Option(help="Trait type: quantitative (qt) or b
 TestType = Annotated[str, typer.Option(help="Test type: score or wald")]
 H2Prior = Annotated[str, typer.Option(help="SNP heritability priors, comma-separated")]
 BlockSize = Annotated[int, typer.Option(help="Number of variants per block")]
+Step2BlockSize = Annotated[
+    int | None,
+    typer.Option(
+        min=1,
+        help="Number of variants per step 2 block. Default: the largest that fits in "
+        "memory, up to 1000.",
+    ),
+]
 Seed = Annotated[int, typer.Option(help="Random seed")]
 Loocv = Annotated[
     bool, typer.Option(help="Use leave-one-out cross-validation (only for rare binary traits)")
