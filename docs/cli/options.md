@@ -116,12 +116,13 @@ These are the non-global options for `step2`:
 
 !!! info
 
-    Step 2 needs about 200 bytes × samples × variants per block × phenotypes of
-    memory for each block. By default the block size is the largest that fits in
-    half of the memory limit (a job scheduler or container limit if there is one,
-    otherwise the machine's RAM, or the GPU memory), up to 1000 variants; the chosen size is logged. Smaller blocks are
-    not slower as long as each device has enough work, so this keeps large cohorts
-    within memory without costing speed.
+    Step 2 needs about 65 bytes × samples × variants per block × phenotypes ×
+    ancestries of memory for each block. By default the block size is the largest
+    that fits in half of the memory limit (a job scheduler or container limit if
+    there is one, otherwise the machine's RAM, or the GPU memory), up to 1000
+    variants; the chosen size is logged. Smaller blocks are not slower as long as
+    each device has enough work, so this keeps large cohorts within memory without
+    costing speed.
 
 !!! warning
 

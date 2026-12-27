@@ -5,11 +5,11 @@
 """Choose step 2's block size from the memory available.
 
 The test kernels run every variant and phenotype of a block at once, and each of these
-lanes holds several vectors of length N, so a block needs about
-`_BYTES_PER_LANE * N * B * P` bytes. The block size is the largest that fits in half of
-the memory limit, up to `_MAX_BLOCK_SIZE`. Larger blocks are not faster once each device
-has enough work, so this costs no speed where memory is plentiful and avoids running
-out of memory where it is not.
+lanes holds several vectors of length N for each of the K ancestries, so a block needs
+about `_BYTES_PER_ANCESTRY * K * N * B * P` bytes. The block size is the largest that
+fits in half of the memory limit, up to `_MAX_BLOCK_SIZE`. Larger blocks are not faster
+once each device has enough work, so this costs no speed where memory is plentiful and
+avoids running out of memory where it is not.
 """
 
 import logging
@@ -20,9 +20,10 @@ import jax
 
 logger = logging.getLogger(__name__)
 
-# Bytes per sample, variant and phenotype in a block. XLA's memory analysis of the
-# kernels gives 96-172, depending on the test; this leaves a margin.
-_BYTES_PER_LANE = 200
+# Bytes per sample, variant, phenotype and ancestry in a block. XLA's memory analysis of
+# the kernels gives up to about 38 (the binary score test, 85 bytes at K=2 to 225 at
+# K=6); this leaves a margin of about 1.7x.
+_BYTES_PER_ANCESTRY = 65
 
 # Fraction of the memory limit a block may use, leaving room for the rest of step 2.
 _MEMORY_FRACTION = 0.5
@@ -81,7 +82,7 @@ def _memory_limit() -> int:
     return ram if cgroup_limit is None else min(ram, cgroup_limit)
 
 
-def auto_block_size(n_samples: int, n_phenotypes: int, n_devices: int) -> int:
+def auto_block_size(n_samples: int, n_phenotypes: int, n_ancestries: int, n_devices: int) -> int:
     """The largest step 2 block size that fits in memory, up to `_MAX_BLOCK_SIZE`.
 
     Rounded down to a multiple of the device count when at least one variant per device
@@ -90,10 +91,12 @@ def auto_block_size(n_samples: int, n_phenotypes: int, n_devices: int) -> int:
     Args:
         n_samples: Number of samples N.
         n_phenotypes: Number of phenotypes P.
+        n_ancestries: Number of ancestries K.
         n_devices: Number of devices each block is split across.
     """
     limit = _memory_limit()
-    fits = int(_MEMORY_FRACTION * limit // (_BYTES_PER_LANE * n_samples * n_phenotypes))
+    lane_bytes = _BYTES_PER_ANCESTRY * n_ancestries * n_samples * n_phenotypes
+    fits = int(_MEMORY_FRACTION * limit // lane_bytes)
     block_size = min(fits, _MAX_BLOCK_SIZE)
     if block_size >= n_devices:
         block_size -= block_size % n_devices

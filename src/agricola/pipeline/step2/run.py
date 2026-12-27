@@ -233,7 +233,7 @@ def step2(
     elif impute:
         raise ValueError("impute must be False for binary traits")
     if B is None:
-        B = auto_block_size(Y.shape[0], Y.shape[1], n_devices)
+        B = auto_block_size(Y.shape[0], Y.shape[1], len(datasets[0].ancestries), n_devices)
     # A block cannot use more devices than it has variants: padding would add work and memory
     n_devices = min(n_devices, B)
 

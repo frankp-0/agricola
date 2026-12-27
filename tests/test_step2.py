@@ -151,20 +151,22 @@ def test_step2_results_do_not_depend_on_block_size_or_device_count(
 
 
 @pytest.mark.parametrize(
-    ("limit", "n_samples", "n_phenotypes", "n_devices", "expected"),
+    ("limit", "n_samples", "n_phenotypes", "n_ancestries", "n_devices", "expected"),
     [
-        (16e9, 10_000, 3, 3, 999),  # plentiful: the maximum, a multiple of the devices
-        (16e9, 500_000, 10, 8, 8),  # 0.5 * 16e9 / (200 * 500,000 * 10) = 8
-        (16e9, 500_000, 10, 3, 6),  # 8 fit, rounded down to a multiple of 3
-        (6e9, 500_000, 10, 8, 3),  # fewer fit than devices: no rounding
-        (1e9, 500_000, 10, 8, 1),  # not even one fits: still one variant
+        (16e9, 10_000, 3, 3, 3, 999),  # plentiful: the maximum, a multiple of the devices
+        (16e9, 500_000, 10, 3, 8, 8),  # 0.5 * 16e9 / (65 * 3 * 500,000 * 10) = 8.2
+        (16e9, 500_000, 10, 3, 3, 6),  # 8 fit, rounded down to a multiple of 3
+        (16e9, 500_000, 10, 2, 1, 12),  # fewer ancestries, more variants: 12.3
+        (16e9, 500_000, 10, 6, 1, 4),  # more ancestries, fewer variants: 4.1
+        (6e9, 500_000, 10, 3, 8, 3),  # fewer fit than devices: no rounding
+        (1e9, 500_000, 10, 3, 8, 1),  # not even one fits: still one variant
     ],
 )
 def test_auto_block_size_fits_half_the_memory_limit(
-    monkeypatch, limit, n_samples, n_phenotypes, n_devices, expected
+    monkeypatch, limit, n_samples, n_phenotypes, n_ancestries, n_devices, expected
 ):
     monkeypatch.setattr(memory, "_memory_limit", lambda: int(limit))
-    assert memory.auto_block_size(n_samples, n_phenotypes, n_devices) == expected
+    assert memory.auto_block_size(n_samples, n_phenotypes, n_ancestries, n_devices) == expected
 
 
 def test_cgroup_memory_limit_reads_the_smallest_limit_on_any_ancestor(tmp_path):
