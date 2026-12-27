@@ -103,9 +103,16 @@ These are the non-global options for `step2`:
 
     Set `p-het-threshold=0` to never report the heterogeneity-versus-homogeneity
     test, or `p-het-threshold=1.0` to always perform it. Values in between are
-    meant for strict thresholds such as genome-wide significance (e.g. `5e-8`).
-    With the binary score test, each selected variant needs an extra logistic
-    regression fit, so larger thresholds take longer.
+    meant for strict thresholds such as genome-wide significance (e.g. `5e-8`),
+    which reports the test only at associated loci, where it is meaningful.
+
+    Only the binary score test runs faster with a threshold: each selected variant
+    needs an extra logistic regression fit, so `5e-8` is recommended for large
+    binary-trait runs. Other tests compute het-vs-hom for every variant and the
+    threshold only hides the results.
+
+    The reported het-vs-hom p-values are conditional on passing the `P_HET`
+    threshold.
 
 !!! warning
 
@@ -166,9 +173,16 @@ These are the non-global options for `all-steps`
 
     Set `p-het-threshold=0` to never report the heterogeneity-versus-homogeneity
     test, or `p-het-threshold=1.0` to always perform it. Values in between are
-    meant for strict thresholds such as genome-wide significance (e.g. `5e-8`).
-    With the binary score test, each selected variant needs an extra logistic
-    regression fit, so larger thresholds take longer.
+    meant for strict thresholds such as genome-wide significance (e.g. `5e-8`),
+    which reports the test only at associated loci, where it is meaningful.
+
+    Only the binary score test runs faster with a threshold: each selected variant
+    needs an extra logistic regression fit, so `5e-8` is recommended for large
+    binary-trait runs. Other tests compute het-vs-hom for every variant and the
+    threshold only hides the results.
+
+    The reported het-vs-hom p-values are conditional on passing the `P_HET`
+    threshold.
 
 !!! warning
 
