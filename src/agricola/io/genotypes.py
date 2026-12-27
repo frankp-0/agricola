@@ -4,6 +4,9 @@
 
 """Genotype and local-ancestry access helpers."""
 
+from functools import partial
+
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
@@ -43,26 +46,64 @@ class PgenData:
         return alleles.reshape(len(indices), n_samples, 2).transpose(1, 0, 2)
 
 
-def _get_lanc_masks(dataset: LancData, indices: NDArray[np.uint32]) -> tuple[Array, Array]:
-    """One-hot local ancestry of each haplotype, (N, B, K) for each of the two."""
+def impute_dosages(G: Array) -> Array:
+    """Replace missing calls with the variant's mean dosage over the observed samples.
+
+    Args:
+        G: Allele dosages, negative where missing (pgenlib uses -9), (N, B).
+
+    Returns:
+        Dosages as floats with missing calls mean-imputed, as in regenie, (N, B).
+    """
+    observed = G >= 0
+    G = jnp.where(observed, G, 0.0)
+    mean = G.sum(axis=0) / jnp.maximum(observed.sum(axis=0), 1)
+    return jnp.where(observed, G, mean)
+
+
+@partial(jax.jit, static_argnames="n_ancestries")
+def deconvolve(geno: Array, lanc: Array, n_ancestries: int) -> tuple[Array, Array]:
+    """Split phased genotypes by local ancestry.
+
+    A missing allele is replaced by the allele frequency of its haplotype's ancestry
+    among the observed haplotypes, the ancestry-specific version of mean imputation.
+
+    Args:
+        geno: Allele on each haplotype, negative where missing (pgenlib uses -9),
+            (N, B, 2).
+        lanc: Ancestry of each haplotype, (N, B, 2).
+        n_ancestries: Number of ancestries K.
+
+    Returns:
+        Alternate allele count on the haplotypes of each ancestry, (N, B, K), and the
+        number of haplotypes of each ancestry, (N, B, K).
+    """
+    ancestry = lanc[..., None] == jnp.arange(n_ancestries)  # (N, B, 2, K)
+    observed = geno >= 0
+    alleles = jnp.where(observed, geno, 0)
+    allele_count = jnp.sum(ancestry * (alleles * observed)[..., None], axis=(0, 2))
+    haplotype_count = jnp.sum(ancestry * observed[..., None], axis=(0, 2))
+    frequency = allele_count / jnp.maximum(haplotype_count, 1)  # (B, K)
+    alleles = jnp.where(observed, alleles, jnp.sum(ancestry * frequency[:, None, :], axis=-1))
+    return jnp.sum(ancestry * alleles[..., None], axis=2), jnp.sum(ancestry, axis=2)
+
+
+def get_geno_lanc_deconv(
+    dataset: LancData, indices: NDArray[np.uint32], idx_sample: Array | None = None
+) -> tuple[Array, Array]:
+    """Read a block's genotypes and local ancestry and split the genotypes by ancestry.
+
+    Args:
+        dataset: Genotype and local ancestry dataset.
+        indices: Variant indices of the block, (B,).
+        idx_sample: Rows of the .psam file to use, (N,), or None for all. Missing
+            alleles are imputed from these samples only.
+
+    Returns:
+        See `deconvolve`.
+    """
+    geno = jnp.asarray(dataset.get_geno(indices))
     lanc = jnp.asarray(dataset.get_lanc(indices))
-    ancestries = jnp.arange(len(dataset.ancestries))
-    return (
-        (lanc[:, :, 0:1] == ancestries[None, None, :]).astype(int),
-        (lanc[:, :, 1:2] == ancestries[None, None, :]).astype(int),
-    )
-
-
-def get_geno_lanc_deconv(dataset: LancData, indices: NDArray[np.uint32]) -> tuple[Array, Array]:
-    """Return ancestry-deconvoluted genotypes and local ancestries."""
-    geno = jnp.asarray(dataset.get_geno(indices))
-    left_mask, right_mask = _get_lanc_masks(dataset, indices)
-    geno_masked = left_mask * geno[:, :, 0:1] + right_mask * geno[:, :, 1:2]
-    return geno_masked, left_mask + right_mask
-
-
-def get_geno_deconv(dataset: LancData, indices: NDArray[np.uint32]) -> Array:
-    """Return ancestry-deconvoluted genotypes."""
-    geno = jnp.asarray(dataset.get_geno(indices))
-    left_mask, right_mask = _get_lanc_masks(dataset, indices)
-    return left_mask * geno[:, :, 0:1] + right_mask * geno[:, :, 1:2]
+    if idx_sample is not None:
+        geno, lanc = geno[idx_sample], lanc[idx_sample]
+    return deconvolve(geno, lanc, len(dataset.ancestries))

@@ -10,6 +10,10 @@ details. **agricola** accepts either 1) a single pgen file with multiple
 chromosomes, or 2) a set of plink2 files, each corresponding to a separate
 chromosome.
 
+Missing genotype calls are mean-imputed, as in regenie. Step 1 uses the variant's
+mean dosage. Step 2 uses the allele frequency of each haplotype's local ancestry, so
+the ancestry-specific genotypes stay consistent.
+
 !!! info
 
     Extension to other formats such as bgen or vcf is possible but

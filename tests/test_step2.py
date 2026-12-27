@@ -9,6 +9,7 @@ test_statistics.py. This file covers:
 
 - Input validation: a table of invalid inputs and the expected error.
 - Splitting blocks across devices changes results only by rounding.
+- Missing genotype calls are imputed from their haplotype's ancestry.
 - Behaviors behind fixed bugs: allele-count filters, the selection for the binary
   het-vs-hom pass, empty blocks, and earlier results kept on an invalid call but
   replaced by a valid one with overwrite.
@@ -29,6 +30,7 @@ import pytest
 from jax.scipy.special import expit
 
 from agricola import step2
+from agricola.io.genotypes import deconvolve
 from agricola.pipeline.step2.block import _log10p_cct, _prep_block
 from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
 
@@ -188,6 +190,19 @@ def test_step2_empty_blocks_use_string_phenotype_schema(tmp_path, toy_lanc_datas
 
     assert tables
     assert all(table.schema.field("phenotype").type == pa.string() for table in tables)
+
+
+def test_deconvolve_imputes_missing_alleles_from_their_ancestry():
+    """A missing allele (-9) becomes the allele frequency of its haplotype's ancestry
+    among the observed haplotypes: 2/3 for ancestry 0 and 1/3 for ancestry 1 here."""
+    geno = jnp.array([[1, 0], [0, -9], [-9, 1], [1, 0]])[:, None, :]
+    lanc = jnp.array([[0, 1], [0, 0], [1, 1], [0, 1]])[:, None, :]
+
+    with jax.enable_x64(True):
+        G, L = deconvolve(geno, lanc, 2)
+
+    np.testing.assert_allclose(G[:, 0, :], [[1, 0], [2 / 3, 0], [0, 4 / 3], [1, 0]])
+    np.testing.assert_array_equal(L[:, 0, :], [[1, 1], [2, 0], [0, 2], [1, 1]])
 
 
 def test_prep_block_filters_on_minor_allele_count():

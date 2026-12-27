@@ -22,7 +22,7 @@ import numpy as np
 from jaxtyping import Array, ArrayLike
 from numpy.typing import NDArray
 
-from ...io.genotypes import PgenData
+from ...io.genotypes import PgenData, impute_dosages
 from ...io.variants import get_variant_indices, group_variant_indices_by_chromosome
 from ...models.ridge import ridge_cv
 from ...numerical.linear_algebra import stdize
@@ -41,7 +41,7 @@ def _level0_ridge(G, Y, Q, rows, M, h2_prior):
     """Out-of-fold ridge predictions from one block of genotypes.
 
     Args:
-        G: Haplotype allele counts for the block, (N, B, 2).
+        G: Haplotype allele counts for the block, negative where missing, (N, B, 2).
         Y: Phenotypes, residualized on covariates and standardized, (N, P).
         Q: Orthonormal basis of the covariates, (N, C).
         rows: Samples held out in each fold, from `fold_rows`, (K, n).
@@ -51,8 +51,8 @@ def _level0_ridge(G, Y, Q, rows, M, h2_prior):
     Returns:
         Standardized out-of-fold predictions for each phenotype and penalty, (N, P, A).
     """
-    # Standardize genotype block and residualize by covariates
-    G = G[:, :, 0] + G[:, :, 1]
+    # Mean-impute missing calls, then residualize by covariates and standardize
+    G = impute_dosages(G[:, :, 0] + G[:, :, 1])
     G = stdize(G - (Q @ (Q.T @ G)))
 
     # Calculate penalties based on prior heritability

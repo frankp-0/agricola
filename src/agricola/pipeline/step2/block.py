@@ -163,10 +163,7 @@ def _load_block(
     config: Step2Config,
 ) -> _BlockData:
     """Read a block of genotypes and local ancestry and apply the allele count filters."""
-    G, L = get_geno_lanc_deconv(dataset, block)
-    if idx_sample is not None:
-        G = G[idx_sample]
-        L = L[idx_sample]
+    G, L = get_geno_lanc_deconv(dataset, block, idx_sample)
 
     if config.impute:
         M = M[:, 0][:, None]
