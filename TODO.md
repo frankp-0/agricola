@@ -4,7 +4,6 @@
 
 ## Memory
 
-- Require the lanctools release with int8 `get_geno` (4x smaller step 2 genotype reads).
 - Step 2: measure block memory at biobank scale ((N, B, K, P) arrays in `_prep_block`).
 
 ## Parallelism
