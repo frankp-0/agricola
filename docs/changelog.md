@@ -2,6 +2,39 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.8.0] - 2026-12-27
+
+[v1.8.0]: https://github.com/frankp-0/agricola/compare/v1.7.6...v1.8.0
+
+### Added
+
+- `--devices` for `step2` and `all-steps`: each step 2 block's variants are split across
+  devices (CPU cores or GPUs). The default uses all of them; on CPU, one device per core
+  the job may use (on Linux this respects a Slurm allocation). Step 2 ran about twice as
+  fast on an 8-core laptop. Results match a one-device run up to rounding, so they differ
+  slightly from earlier versions. Each device holds its own copy of the phenotypes and
+  covariates; use `--devices` to limit memory on large machines.
+
+### Changed
+
+- Step 1 is faster: level 0 and quantitative-trait level 1 compute XᵀX once per
+  cross-validation fold, as regenie does. Level 0 blocks run 3-6x faster; results are
+  unchanged up to rounding.
+- Step 1 uses less memory: genotypes are read as int8 dosages, level 0 predictions are
+  written to disk as they are computed, and level 1 makes fewer copies of them.
+- `--memory-mode` now affects only binary-trait level 1.
+- Python API: `step1` cross-validation masks must describe K-fold folds (at least two
+  folds, each sample held out in exactly one, and `train_mask` the complement of
+  `test_mask`). The CLI always produced such masks.
+- Requires lanctools 2.0.0, which reads genotypes as int8 (less memory in step 2).
+- The docs recommend `--p-het-threshold 5e-8` for large binary-trait score-test runs.
+
+### Fixed
+
+- Missing genotype calls were used as genotype values (-9). They are now mean-imputed,
+  as in regenie: step 1 uses the variant's mean dosage, and step 2 the allele frequency
+  of each haplotype's local ancestry.
+
 ## [v1.7.6] - 2026-12-23
 
 [v1.7.6]: https://github.com/frankp-0/agricola/compare/v1.7.5...v1.7.6
