@@ -60,7 +60,8 @@ def step1(
         prune_blocks: Subsample each dataset's variants to a multiple of B, so every
             level 0 block has the same shape and compiles once.
         key: JAX random key for the level 0 subsampling, or None for a fixed default.
-        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`); affects only
+            binary level 1.
 
     Returns:
         Leave-one-chromosome-out predictions: for each chromosome, an (N, P) DataFrame of
@@ -87,7 +88,6 @@ def step1(
             level0_dir=str(level0_path),
             prune_blocks=prune_blocks,
             key=key,
-            memory_mode=memory_mode,
         )
 
         return level1(

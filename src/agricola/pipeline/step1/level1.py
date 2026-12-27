@@ -29,11 +29,12 @@ from ...models.logistic import (
     logistic_ridge_lowmem,
     logistic_ridge_lowmem_folds,
 )
-from ...models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
+from ...models.ridge import ridge_cv
 from ...numerical.linear_algebra import stdize
 from ...types import TraitType
 from ...validation.step1 import validate_level1_inputs
 from ..progress import ProgressReporter
+from .cross_validation import fold_rows, merge_folds, split_folds
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +43,7 @@ logger = logging.getLogger(__name__)
 ### ─────────────────────────────────────────────────────────────
 
 
-_fit_ridge = jax.jit(ridge)
-_fit_ridge_lowmem = jax.jit(ridge_lowmem)
-_fit_ridge_lowmem_folds = jax.jit(ridge_lowmem_folds)
+_fit_ridge_cv = jax.jit(ridge_cv)
 _fit_logistic_ridge = jax.vmap(
     jax.vmap(jax.jit(logistic_ridge), in_axes=(None, None, None, 1, None)),
     in_axes=(None, None, None, None, 0),
@@ -111,7 +110,7 @@ def _chromosome_mask(n_blocks: list[int], n_columns: int, dtype) -> NDArray:
 
 
 def _cv_chromosome_contributions(
-    Z: Array, beta: Array, chromosome_mask: NDArray, test_mask: Array
+    Z: Array, beta: Array, chromosome_mask: NDArray, rows: Array
 ) -> Array:
     """Out-of-fold predictions split into each chromosome's contribution.
 
@@ -119,17 +118,15 @@ def _cv_chromosome_contributions(
         Z: Level 0 predictions, (N, B).
         beta: Level 1 coefficients for each penalty and fold, (A, K, B).
         chromosome_mask: From `_chromosome_mask`, (B, C).
-        test_mask: Which fold each sample is held out in, (N, K).
+        rows: Samples held out in each fold, from `fold_rows`, (K, n).
 
     Returns:
         Each sample's prediction from the fold it is held out in, split by chromosome,
         (N, A, C).
     """
-    eta = (
-        jnp.einsum("nb,akbc->nack", Z, beta[:, :, :, None] * chromosome_mask[None, None, :, :])
-        * test_mask[:, None, None, :]
-    )
-    return jnp.sum(eta, axis=3)
+    beta_by_chromosome = beta[:, :, :, None] * chromosome_mask[None, None, :, :]
+    eta_folds = jnp.einsum("knb,akbc->knac", split_folds(Z, rows), beta_by_chromosome)
+    return merge_folds(eta_folds, rows, Z.shape[0])
 
 
 def _loco_predictions(
@@ -152,22 +149,18 @@ def _loco_predictions(
 def _ridge_cv_qt(
     Z: Array,
     Y: Array,
-    train_mask: Array,
-    test_mask: Array,
+    rows: Array,
     h2_prior: Array,
     n_blocks: list[int],
-    memory_mode: str = "standard",
 ) -> tuple[Array | NDArray, NDArray]:
     """Level 1 ridge regression with K-fold cross-validation, for a quantitative trait.
 
     Args:
         Z: Level 0 predictions, all chromosomes' blocks side by side, (N, B).
         Y: Phenotype, (N,).
-        train_mask: Training samples of each fold, (N, K).
-        test_mask: Held-out samples of each fold, (N, K).
+        rows: Samples held out in each fold, from `fold_rows`, (K, n).
         h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
         n_blocks: Number of level 0 columns from each chromosome, in column order.
-        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
         The LOCO predictions, (N, C), and the whole-genome prediction, (N,), for the
@@ -176,14 +169,8 @@ def _ridge_cv_qt(
     _, B = Z.shape
     alphas = _ridge_penalties(h2_prior, B)
 
-    if memory_mode == "lowest":
-        fit_ridge = _fit_ridge_lowmem_folds
-    elif memory_mode == "low":
-        fit_ridge = _fit_ridge_lowmem
-    else:
-        fit_ridge = _fit_ridge
-    beta = fit_ridge(Z, Y[:, None], train_mask, alphas)[:, :, :, 0]  # AKB
-    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), test_mask)
+    beta = _fit_ridge_cv(split_folds(Z, rows), split_folds(Y[:, None], rows), alphas)[..., 0]
+    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), rows)
 
     # Choose the penalty with the smallest cross-validation error
     eta_all = np.sum(eta, axis=2)
@@ -195,7 +182,7 @@ def _ridge_cv_bt(
     Z: Array,
     Y: Array,
     train_mask: Array,
-    test_mask: Array,
+    rows: Array,
     offset: Array,
     observed: Array,
     h2_prior: Array,
@@ -208,7 +195,7 @@ def _ridge_cv_bt(
         Z: Level 0 predictions, all chromosomes' blocks side by side, (N, B).
         Y: Phenotype, (N,).
         train_mask: Training samples of each fold, (N, K).
-        test_mask: Held-out samples of each fold, (N, K).
+        rows: Samples held out in each fold, from `fold_rows`, (K, n).
         offset: Offset from the covariate model, (N,).
         observed: Samples with an observed phenotype, (N,). Samples with a missing
             phenotype are excluded from fitting and from the CV criterion, but still
@@ -234,7 +221,7 @@ def _ridge_cv_bt(
         beta = logistic_ridge_lowmem(Z, Y, offset, train_mask, alphas)
     else:
         beta = _fit_logistic_ridge(Z, Y, offset, train_mask, alphas)  # AKB
-    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), test_mask)
+    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), rows)
 
     # Choose the penalty with the largest cross-validation log-likelihood
     eta_all = np.sum(eta, axis=2)
@@ -319,7 +306,8 @@ def level1(
         trait_type: "qt" or "bt".
         loocv: Use leave-one-out instead of K-fold cross-validation (binary traits
             only; ignored for quantitative traits).
-        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
+        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`); binary traits
+            only.
 
     Returns:
         Leave-one-chromosome-out predictions: for each chromosome, an (N, P) DataFrame of
@@ -334,6 +322,7 @@ def level1(
     )
     N, P = Y.shape
     C = len(level0_files[phenotypes[0]])
+    rows = fold_rows(test_mask)
 
     # Standardize Y if QT
     if trait == TraitType.QT:
@@ -361,7 +350,7 @@ def level1(
                         Z=Z,
                         Y=Y[:, p],
                         train_mask=train_mask,
-                        test_mask=test_mask,
+                        rows=rows,
                         offset=offset,
                         observed=observed,
                         h2_prior=h2_prior,
@@ -381,13 +370,7 @@ def level1(
 
             else:
                 loco_p, all_p = _ridge_cv_qt(
-                    Z=Z,
-                    Y=Y[:, p],
-                    train_mask=train_mask,
-                    test_mask=test_mask,
-                    h2_prior=h2_prior,
-                    n_blocks=n_blocks,
-                    memory_mode=memory_mode,
+                    Z=Z, Y=Y[:, p], rows=rows, h2_prior=h2_prior, n_blocks=n_blocks
                 )
 
             loco_arr[:, p, :] = loco_p

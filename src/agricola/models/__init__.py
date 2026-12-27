@@ -9,11 +9,11 @@ from .logistic import (
     logistic_ridge_loo,
     logistic_ridge_with_convergence,
 )
-from .ridge import ridge
+from .ridge import ridge_cv
 
 __all__ = [
     "logistic_ridge",
     "logistic_ridge_loo",
     "logistic_ridge_with_convergence",
-    "ridge",
+    "ridge_cv",
 ]

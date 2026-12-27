@@ -59,7 +59,11 @@ def _prepare_x(X: ArrayLike | None, N: int) -> Array:
 
 
 def _prepare_masks(train_mask: ArrayLike, test_mask: ArrayLike, N: int):
-    """Check that the cross-validation masks are (N, K) with matching shapes."""
+    """Check that the cross-validation masks are (N, K) and describe K-fold folds.
+
+    Step 1 computes each fold's training sums as the totals minus the fold's own, so
+    every sample must be held out in exactly one fold and trained on in all the others.
+    """
     if train_mask is not None:
         train_mask = jnp.asarray(train_mask)
     if test_mask is not None:
@@ -69,6 +73,17 @@ def _prepare_masks(train_mask: ArrayLike, test_mask: ArrayLike, N: int):
             raise ValueError(f"{name} must be 2D (N, K) with N matching Y")
     if train_mask is not None and test_mask is not None and train_mask.shape != test_mask.shape:
         raise ValueError("train_mask and test_mask must be 2D (N, K) with the same shape")
+    if train_mask is not None and test_mask is not None:
+        held_out = test_mask != 0
+        if (
+            held_out.shape[1] < 2
+            or not jnp.all(jnp.sum(held_out, axis=1) == 1)
+            or not jnp.all((train_mask != 0) == ~held_out)
+        ):
+            raise ValueError(
+                "train_mask and test_mask must describe at least 2 folds: each sample held "
+                "out in exactly one fold and trained on in the others"
+            )
     return train_mask, test_mask
 
 

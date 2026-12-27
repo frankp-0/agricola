@@ -54,7 +54,7 @@ These are the non-global options for `step1`:
 | `--seed` | INTEGER | optional | Random seed [default: 100] |
 | `--loocv` | | optional | Use leave-one-out cross-validation (only for rare binary traits) [default: no-loocv] |
 | `--prune-blocks` | | optional | Whether to sample variants in level 0 so that the number of variants is a multiple of the block size, which speeds up JIT compilation [default: `--prune-blocks`] |
-| `--memory-mode` | TEXT | optional | Ridge memory strategy for step 1: `standard` (broadcasted), `low` (sequential over alphas), or `lowest` (sequential over alphas and folds) [default: `standard`] |
+| `--memory-mode` | TEXT | optional | Memory strategy for binary-trait level 1 in step 1: `standard` (all penalties and folds at once), `low` (one penalty at a time), or `lowest` (one penalty and fold at a time). Quantitative traits always use the fast fold-sum ridge [default: `standard`] |
 
 ## Step 2 Options
 
@@ -146,7 +146,7 @@ These are the non-global options for `all-steps`
 | `--seed` | INTEGER | optional | Random seed [default: 100] |
 | `--loocv` | | optional | Use leave-one-out cross-validation (only for rare binary traits) [default: no-loocv] |
 | `--prune-blocks` | | optional | Whether to sample variants in level 0 so that the number of variants is a multiple of the block size, which speeds up JIT compilation [default: `--prune-blocks`] |
-| `--memory-mode` | TEXT | optional | Ridge memory strategy for step 1: `standard` (broadcasted), `low` (sequential over alphas), or `lowest` (sequential over alphas and folds) [default: `standard`] |
+| `--memory-mode` | TEXT | optional | Memory strategy for binary-trait level 1 in step 1: `standard` (all penalties and folds at once), `low` (one penalty at a time), or `lowest` (one penalty and fold at a time). Quantitative traits always use the fast fold-sum ridge [default: `standard`] |
 | `--partition-phenotypes` | | optional | Whether to write output Parquet files into one folder per phenotype, e.g. `outdir/trait0/part-0_000000.parquet`. With many phenotypes this can produce very small files unless `--max-rows` is increased [default: `--partition-phenotypes`] |
 | `--max-rows` | INTEGER | optional | Maximum number of rows per phenotype to keep in memory before writing an output file. Defaults to 5000000 / number of phenotypes |
 | `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split step 2 across. On Linux, the default counts only the CPU cores the job may use (e.g. its Slurm allocation) [default: all available] |

@@ -18,7 +18,7 @@ DEFAULT_H2_PRIORS = "0.01,0.255,0.5,0.745,0.99"
 
 
 class MemoryMode(str, Enum):
-    """Ridge memory strategy for step 1, from fastest to most memory-efficient."""
+    """Memory strategy for binary-trait level 1, from fastest to most memory-efficient."""
 
     STANDARD = "standard"
     LOW = "low"
@@ -211,7 +211,7 @@ Devices = Annotated[
     ),
 ]
 MemoryModeOption = Annotated[
-    MemoryMode, typer.Option(help="Ridge memory strategy: standard, low, or lowest.")
+    MemoryMode, typer.Option(help="Binary-trait level 1 memory strategy: standard, low, or lowest.")
 ]
 Log = Annotated[str | None, typer.Option(help="Log file")]
 Verbose = Annotated[bool, typer.Option(help="Log debugging information")]

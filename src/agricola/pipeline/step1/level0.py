@@ -24,10 +24,11 @@ from numpy.typing import NDArray
 
 from ...io.genotypes import PgenData
 from ...io.variants import get_variant_indices, group_variant_indices_by_chromosome
-from ...models.ridge import ridge, ridge_lowmem, ridge_lowmem_folds
+from ...models.ridge import ridge_cv
 from ...numerical.linear_algebra import stdize
 from ...validation.step1 import validate_level0_inputs
 from ..progress import ProgressReporter
+from .cross_validation import fold_rows, merge_folds, split_folds
 
 logger = logging.getLogger(__name__)
 
@@ -36,18 +37,16 @@ logger = logging.getLogger(__name__)
 ### ─────────────────────────────────────────────────────────────
 
 
-def _level0_ridge(G, Y, Q, train_mask, test_mask, M, h2_prior, memory_mode: str = "standard"):
+def _level0_ridge(G, Y, Q, rows, M, h2_prior):
     """Out-of-fold ridge predictions from one block of genotypes.
 
     Args:
         G: Haplotype allele counts for the block, (N, B, 2).
         Y: Phenotypes, residualized on covariates and standardized, (N, P).
         Q: Orthonormal basis of the covariates, (N, C).
-        train_mask: Training samples of each fold, (N, K).
-        test_mask: Held-out samples of each fold, (N, K).
+        rows: Samples held out in each fold, from `fold_rows`, (K, n).
         M: Total number of variants in step 1, which scales the ridge penalties.
         h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
-        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
         Standardized out-of-fold predictions for each phenotype and penalty, (N, P, A).
@@ -59,33 +58,27 @@ def _level0_ridge(G, Y, Q, train_mask, test_mask, M, h2_prior, memory_mode: str 
     # Calculate penalties based on prior heritability
     alphas = M * (1 - h2_prior) / h2_prior
 
-    if memory_mode == "lowest":
-        ridge_beta = ridge_lowmem_folds(G, Y, train_mask, alphas)
-    elif memory_mode == "low":
-        ridge_beta = ridge_lowmem(G, Y, train_mask, alphas)
-    else:
-        ridge_beta = ridge(G, Y, train_mask, alphas)
+    G_folds = split_folds(G, rows)
+    ridge_beta = ridge_cv(G_folds, split_folds(Y, rows), alphas)
 
-    ridge_Z = jnp.einsum("nb,akbp->nkpa", G, ridge_beta) * test_mask[:, :, None, None]
-    Z_block = stdize(jnp.sum(ridge_Z, axis=1))
-    return Z_block
+    # Predict each sample with the model fitted without its fold
+    Z_folds = jnp.einsum("knb,akbp->knpa", G_folds, ridge_beta)
+    return stdize(merge_folds(Z_folds, rows, G.shape[0]))
 
 
-_level0_ridge_jit = jax.jit(_level0_ridge, static_argnames=("memory_mode",))
+_level0_ridge_jit = jax.jit(_level0_ridge)
 
 
 def _level0_block(
     dataset: PgenData,
     Y: Array,
     Q: Array,
-    train_mask: Array,
-    test_mask: Array,
+    rows: Array,
     idx_sample: Array | None,
     block: NDArray,
     h2_prior: Array,
     M: int,
     B: int,
-    memory_mode: str = "standard",
 ) -> NDArray:
     """Read one block of genotypes and compute its level 0 predictions.
 
@@ -93,14 +86,12 @@ def _level0_block(
         dataset: Genotype dataset.
         Y: Phenotypes, residualized on covariates and standardized, (N, P).
         Q: Orthonormal basis of the covariates, (N, C).
-        train_mask: Training samples of each fold, (N, K).
-        test_mask: Held-out samples of each fold, (N, K).
+        rows: Samples held out in each fold, from `fold_rows`, (K, n).
         idx_sample: Rows of the .psam file to use, (N,), or None for all.
         block: Variant indices of the block, (B,).
         h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
         M: Total number of variants in step 1.
         B: Full block size; only full blocks use the compiled kernel.
-        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
         Out-of-fold predictions for each phenotype and penalty, (N, P, A).
@@ -114,9 +105,9 @@ def _level0_block(
         G = G[idx_sample]
 
     if block.shape[0] == B:
-        Z_block = _level0_ridge_jit(G, Y, Q, train_mask, test_mask, M, h2_prior, memory_mode)
+        Z_block = _level0_ridge_jit(G, Y, Q, rows, M, h2_prior)
     else:
-        Z_block = _level0_ridge(G, Y, Q, train_mask, test_mask, M, h2_prior, memory_mode)
+        Z_block = _level0_ridge(G, Y, Q, rows, M, h2_prior)
     Z_block.block_until_ready()
 
     Z_block = np.asarray(Z_block)
@@ -142,7 +133,6 @@ def level0(
     level0_dir: str | None = None,
     prune_blocks: bool | None = True,
     key: ArrayLike | None = None,
-    memory_mode: str = "standard",
 ) -> dict[str, dict[str, str]]:
     """Fit level 0: block-wise ridge regressions, saving their predictions to disk.
 
@@ -161,7 +151,6 @@ def level0(
         prune_blocks: Subsample each dataset's variants to a multiple of B, so every
             block has the same shape and compiles once.
         key: JAX random key for the subsampling, or None for a fixed default.
-        memory_mode: "standard", "low" or "lowest" (see `MemoryMode`).
 
     Returns:
         Paths to the saved predictions: for each phenotype, for each chromosome, a .npy
@@ -173,6 +162,7 @@ def level0(
 
     Q, _ = jnp.linalg.qr(X, mode="reduced")
     Y = stdize(Y - (Q @ (Q.T @ Y)))
+    rows = fold_rows(test_mask)
 
     N, _ = Y.shape
     K = len(h2_prior)
@@ -232,14 +222,12 @@ def level0(
                         dataset=ds,
                         Y=Y,
                         Q=Q,
-                        train_mask=train_mask,
-                        test_mask=test_mask,
+                        rows=rows,
                         idx_sample=idx_sample,
                         block=block,
                         h2_prior=h2_prior,
                         M=M,
                         B=B,
-                        memory_mode=memory_mode,
                     )
                     Zs[:, :, col0 : col0 + K] = Z_block
                     col0 += K

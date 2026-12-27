@@ -6,9 +6,10 @@
 
 - Stored outputs: level 0 and level 1 predictions on the toy data are compared with
   files in tests/data/level0 and tests/data/level1. They catch any change in results.
-- Independent references: the level 1 penalties against regenie's formulas, the binary
-  cross-validation criterion against the Bernoulli log-likelihood, and missing binary
-  phenotypes against a complete-case fit.
+- Independent references: fold-sum ridge predictions (level 0 and level 1) against
+  direct fits on each fold's training samples, the level 1 penalties against regenie's
+  formulas, the binary cross-validation criterion against the Bernoulli log-likelihood,
+  and missing binary phenotypes against a complete-case fit.
 - Input validation: one table per level of invalid inputs and the expected error.
 """
 
@@ -20,20 +21,25 @@ import numpy as np
 import pytest
 from jax.scipy.special import expit
 
-from agricola.pipeline.step1.cross_validation import get_cv_mask
-from agricola.pipeline.step1.level0 import level0
-from agricola.pipeline.step1.level1 import _bt_cv_loglik, _ridge_penalties, level1
+from agricola.numerical.linear_algebra import stdize
+from agricola.pipeline.step1.cross_validation import fold_rows, get_cv_mask
+from agricola.pipeline.step1.level0 import _level0_ridge, level0
+from agricola.pipeline.step1.level1 import (
+    _bt_cv_loglik,
+    _cv_chromosome_contributions,
+    _ridge_penalties,
+    level1,
+)
 
 
 def _level0_inputs(P=3, K=5, C=1, H=4):
-    """Random phenotypes and covariates for the 20 toy samples, and trivial CV masks."""
+    """Random phenotypes and covariates for the 20 toy samples, and K-fold CV masks."""
     N = 20
     key0 = jax.random.key(30091324)
     key = jax.random.key(8899134)
     Y = jax.random.normal(key0, shape=(N, P))
     X = jax.random.normal(key, shape=(N, C))
-    train_mask = jnp.ones((N, K))
-    test_mask = jnp.ones((N, K))
+    train_mask, test_mask = get_cv_mask(N, K, jax.random.key(5))
     h2_prior = jnp.linspace(0.1, 0.9, H)
     phenotypes = [str(i) for i in range(Y.shape[1])]
     return Y, X, phenotypes, train_mask, test_mask, h2_prior
@@ -42,14 +48,14 @@ def _level0_inputs(P=3, K=5, C=1, H=4):
 def _level1_inputs():
     """Level 0 prediction files from tests/data/level0 and matching level 1 inputs.
 
-    The stored level 1 outputs were generated with one cross-validation fold and four
-    covariates, so these are fixed here.
+    The stored level 1 outputs were generated with four folds and four covariates, so
+    these are fixed here.
     """
     pref = "tests/data/level0/"
     level0_files = {
         str(i): {chrom: f"{pref}{i}_{chrom}.npy" for chrom in ("20", "21", "22")} for i in range(3)
     }
-    Y, X, phenotypes, train_mask, test_mask, h2_prior = _level0_inputs(P=3, K=1, C=4)
+    Y, X, phenotypes, train_mask, test_mask, h2_prior = _level0_inputs(P=3, K=4, C=4)
     return level0_files, Y, X, phenotypes, train_mask, test_mask, h2_prior
 
 
@@ -79,6 +85,37 @@ def test_level0_matches_stored_output(toy_pgen_datasets, tmp_path: Path):
             np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
 
 
+def _direct_fold_fit(X, Y, train, alpha):
+    """Ridge coefficients from the training samples alone, (B, P)."""
+    X_train, Y_train = X[train], Y[train]
+    return np.linalg.solve(X_train.T @ X_train + alpha * np.eye(X.shape[1]), X_train.T @ Y_train)
+
+
+def test_level0_ridge_matches_direct_fits_per_fold():
+    """Each sample's prediction comes from a ridge fit on the other folds' samples, with
+    23 samples in 5 folds so the folds differ in size."""
+    rng = np.random.default_rng(1)
+    N, B, P, C, M = 23, 6, 2, 2, 40
+    G = rng.integers(0, 2, size=(N, B, 2)).astype(float)
+    Y = rng.normal(size=(N, P))
+    Q, _ = np.linalg.qr(rng.normal(size=(N, C)))
+    h2 = np.array([0.2, 0.7])
+    _, test_mask = get_cv_mask(N, 5, jax.random.key(2))
+    test_mask = np.asarray(test_mask)
+
+    with jax.enable_x64(True):
+        actual = np.asarray(_level0_ridge(G, Y, Q, fold_rows(test_mask), M, jnp.asarray(h2)))
+
+        X = np.asarray(stdize(jnp.asarray(G.sum(axis=2) - Q @ (Q.T @ G.sum(axis=2)))))
+        expected = np.zeros((N, P, len(h2)))
+        for a, alpha in enumerate(M * (1 - h2) / h2):
+            for held_out in test_mask.T:
+                beta = _direct_fold_fit(X, Y, ~held_out, alpha)
+                expected[held_out, :, a] = X[held_out] @ beta
+        expected = np.asarray(stdize(jnp.asarray(expected)))
+    np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-12)
+
+
 LEVEL0_INVALID_INPUTS = {
     "dataset is not PgenData": ({"datasets": [object()]}, TypeError, "must be PgenData"),
     "Y is 1D": ({"Y": jnp.zeros(5)}, ValueError, "Y must be 2D"),
@@ -97,6 +134,21 @@ LEVEL0_INVALID_INPUTS = {
         {"variants": [1, 2, 3]},
         TypeError,
         "variants must be a list of strings",
+    ),
+    "only one fold": (
+        {"train_mask": jnp.zeros((20, 1)), "test_mask": jnp.ones((20, 1))},
+        ValueError,
+        "at least 2 folds",
+    ),
+    "a sample held out twice": (
+        {"train_mask": jnp.zeros((20, 2)), "test_mask": jnp.ones((20, 2))},
+        ValueError,
+        "exactly one fold",
+    ),
+    "train_mask overlaps test_mask": (
+        {"train_mask": jnp.ones((20, 2)), "test_mask": jnp.eye(20, 2)[jnp.arange(20) % 2]},
+        ValueError,
+        "trained on in the others",
     ),
 }
 
@@ -152,6 +204,23 @@ def test_level1_bt_matches_stored_output(loocv, stored):
             actual = result[chrom][pheno]
             expected = np.load(f"tests/data/level1/{stored}")[f"{chrom}_{pheno}"]
             np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-5)
+
+
+def test_cv_chromosome_contributions_use_each_samples_own_fold():
+    """Each sample's prediction uses the coefficients fitted without its fold, split by
+    chromosome."""
+    rng = np.random.default_rng(3)
+    N, B, A, K = 13, 5, 2, 3
+    Z = rng.normal(size=(N, B))
+    beta = rng.normal(size=(A, K, B))
+    chromosome_mask = np.eye(2)[[0, 0, 1, 1, 1]]
+    _, test_mask = get_cv_mask(N, K, jax.random.key(4))
+    fold = np.argmax(np.asarray(test_mask), axis=1)
+
+    rows = fold_rows(test_mask)
+    actual = _cv_chromosome_contributions(jnp.asarray(Z), jnp.asarray(beta), chromosome_mask, rows)
+    expected = np.einsum("nb,anb,bc->nac", Z, beta[:, fold, :], chromosome_mask)
+    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
 
 
 def test_level1_penalties_follow_regenie():

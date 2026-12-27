@@ -2,62 +2,36 @@
 # Copyright (c) 2026 Franklin Ockerman
 # See LICENSE.txt file for full license text
 
-"""Quantitative-trait ridge regression."""
+"""Quantitative-trait ridge regression with cross-validation."""
 
 import jax.numpy as jnp
 from jax.scipy.linalg import cho_factor, cho_solve
 from jaxtyping import Array
 
 
-def ridge(X: Array, Y: Array, train_mask: Array, alphas: Array) -> Array:
-    """Perform ridge regression for one or more training masks and penalties."""
-    _, b = X.shape
-    _, p = Y.shape
-    _, k = train_mask.shape
-    a = alphas.shape[0]
+def ridge_cv(X_folds: Array, Y_folds: Array, alphas: Array) -> Array:
+    """Ridge regression leaving out each fold in turn, for several penalties.
 
-    Xm = X[:, :, None] * train_mask[:, None, :]
-    XTY = jnp.einsum("nbk,np->kbp", Xm, Y)[None, :, :, :] + jnp.zeros((a, k, b, p))
-    identity = jnp.eye(b, dtype=XTY.dtype)
-    XTXs = jnp.einsum("nbk,nck->kbc", Xm, Xm)[None, :, :, :] + (
-        alphas[:, None, None, None] * identity[None, None, :, :]
-    )
-    return cho_solve(cho_factor(XTXs), XTY)
+    XᵀX and XᵀY are computed once per fold, and each fold's training sums are the
+    totals minus its own (as in regenie), so the data are read once rather than K times.
 
+    Args:
+        X_folds: Predictors split into folds by `split_folds`, (K, n, B).
+        Y_folds: Outcomes split the same way, (K, n, P).
+        alphas: Ridge penalties, (A,).
 
-def ridge_lowmem(X: Array, Y: Array, train_mask: Array, alphas: Array) -> Array:
-    """Perform ridge regression with low peak memory by solving one alpha at a time."""
-    _, b = X.shape
-    _, _ = Y.shape
-    _, _ = train_mask.shape
+    Returns:
+        Coefficients fitted without each fold, for each penalty, (A, K, B, P).
+    """
+    XtX = jnp.einsum("knb,knc->kbc", X_folds, X_folds)
+    XtY = jnp.einsum("knb,knp->kbp", X_folds, Y_folds)
+    XtX_train = jnp.sum(XtX, axis=0) - XtX
+    XtY_train = jnp.sum(XtY, axis=0) - XtY
 
-    Xm = X[:, :, None] * train_mask[:, None, :]
-    XTY = jnp.einsum("nbk,np->kbp", Xm, Y)
-    XTX = jnp.einsum("nbk,nck->kbc", Xm, Xm)
-    identity = jnp.eye(b, dtype=XTY.dtype)
-
-    beta = []
-    for alpha in alphas:
-        beta.append(cho_solve(cho_factor(XTX + alpha * identity), XTY))
-    return jnp.stack(beta, axis=0)
+    identity = jnp.eye(XtX.shape[1], dtype=XtX.dtype)
+    lhs = XtX_train[None] + alphas[:, None, None, None] * identity
+    rhs = jnp.broadcast_to(XtY_train[None], (len(alphas), *XtY_train.shape))
+    return cho_solve(cho_factor(lhs), rhs)
 
 
-def ridge_lowmem_folds(X: Array, Y: Array, train_mask: Array, alphas: Array) -> Array:
-    """Perform ridge regression sequentially over penalties and training masks."""
-    _, b = X.shape
-    _, k = train_mask.shape
-    identity = jnp.eye(b, dtype=X.dtype)
-
-    beta = []
-    for alpha in alphas:
-        beta_alpha = []
-        for fold in range(k):
-            X_fold = X * train_mask[:, fold, None]
-            XTX = X_fold.T @ X_fold
-            XTY = X_fold.T @ Y
-            beta_alpha.append(cho_solve(cho_factor(XTX + alpha * identity), XTY))
-        beta.append(jnp.stack(beta_alpha, axis=0))
-    return jnp.stack(beta, axis=0)
-
-
-__all__ = ["ridge", "ridge_lowmem", "ridge_lowmem_folds"]
+__all__ = ["ridge_cv"]
