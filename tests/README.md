@@ -30,11 +30,12 @@ The first run compiles JAX kernels and takes about a minute; later runs reuse
 | `test_step1.py` | **All step 1 numbers** (stored outputs for level 0 and level 1); the binary cross-validation criterion and missing binary phenotypes against independent references; the cross-validation masks; a table of invalid inputs per level. |
 | `test_statistics.py` | The step 2 kernels: stored outputs on deliberately rank-deficient designs; the het-vs-hom and joint score statistics against float64 references; masking of filtered columns and missing samples in every kernel. |
 | `test_numerical.py` | The rank rules that decide when a column is collinear or constant, including the biobank-scale cases (N = 2M in float32) that tolerances growing with N used to get wrong. |
-| `test_step2.py` | Step 2 behaviors: a table of invalid inputs; allele-count filters; which variants get the binary het-vs-hom pass; empty blocks; earlier results survive an invalid call and are replaced by a valid one with `overwrite`; the Cauchy combination test against its formula; the Parquet writer (success marker, nothing written on error, row order). |
+| `test_step2.py` | Step 2 behaviors: a table of invalid inputs; results that do not depend on the number of devices; allele-count filters; which variants get the binary het-vs-hom pass; empty blocks; earlier results survive an invalid call and are replaced by a valid one with `overwrite`; the Cauchy combination test against its formula; the Parquet writer (success marker, nothing written on error, row order). |
 | `test_cli.py` | The command line end to end (step1, step2, all-steps) and input-file loading (sample order, categorical covariates, duplicate IIDs, mismatched file counts). |
 
 Shared fixtures live in `conftest.py`: `toy_pgen_datasets` and `toy_lanc_datasets`, the
-toy chromosomes 20-22 (20 samples) in `tests/data`.
+toy chromosomes 20-22 (20 samples) in `tests/data`. `conftest.py` also gives JAX three CPU
+devices, so every step 2 test splits its blocks across devices.
 
 ## Stored files
 

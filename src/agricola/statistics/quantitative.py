@@ -23,7 +23,6 @@ computed are NaN.
 """
 
 import jax.numpy as jnp
-from jax import jit, vmap
 from jaxtyping import Array
 
 from ..numerical.rank import rank_aware_basis
@@ -278,25 +277,16 @@ qt_score_lanc = make_blockwise(
     _qt_score_lanc, (1, 1, None, None, None, 0, 0), (3, 3, 1, 2, 0, 2, 1)
 )
 
-qt_score_lanc_impute = jit(
-    vmap(_qt_score_lanc, in_axes=(1, 1, None, None, None, 0, 0)),
-)
+qt_score_lanc_impute = make_blockwise(_qt_score_lanc, (1, 1, None, None, None, 0, 0))
 
 qt_score_nolanc = make_blockwise(_qt_score_nolanc, (1, None, None, None, 0, 0), (3, 1, 2, 0, 2, 1))
 
-
-qt_score_nolanc_impute = jit(
-    vmap(_qt_score_nolanc, in_axes=(1, None, None, None, 0, 0)),
-)
+qt_score_nolanc_impute = make_blockwise(_qt_score_nolanc, (1, None, None, None, 0, 0))
 
 qt_wald_lanc = make_blockwise(_qt_wald_lanc, (1, 1, None, None, None, 0, 0), (3, 3, 1, 2, 0, 2, 1))
 
-qt_wald_lanc_impute = jit(
-    vmap(_qt_wald_lanc, in_axes=(1, 1, None, None, None, 0, 0)),
-)
+qt_wald_lanc_impute = make_blockwise(_qt_wald_lanc, (1, 1, None, None, None, 0, 0))
 
 qt_wald_nolanc = make_blockwise(_qt_wald_nolanc, (1, None, None, None, 0, 0), (3, 1, 2, 0, 2, 1))
 
-qt_wald_nolanc_impute = jit(
-    vmap(_qt_wald_nolanc, in_axes=(1, None, None, None, 0, 0)),
-)
+qt_wald_nolanc_impute = make_blockwise(_qt_wald_nolanc, (1, None, None, None, 0, 0))

@@ -29,6 +29,7 @@ class Step2Config:
         block_size: Maximum number of variants read and tested at once.
         chrom: Test only this chromosome, or None for all.
         variants: Test only these variant IDs, or None for all.
+        n_devices: Number of devices each block's variants are split across.
     """
 
     trait_type: TraitType
@@ -41,3 +42,4 @@ class Step2Config:
     block_size: int
     chrom: str | None = None
     variants: list[str] | None = None
+    n_devices: int = 1

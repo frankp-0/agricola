@@ -201,6 +201,15 @@ Backend = Annotated[
         ),
     ),
 ]
+Devices = Annotated[
+    int | None,
+    typer.Option(
+        min=1,
+        help=(
+            "Number of devices (CPU cores or GPUs) to split step 2 across. Default: all available."
+        ),
+    ),
+]
 MemoryModeOption = Annotated[
     MemoryMode, typer.Option(help="Ridge memory strategy: standard, low, or lowest.")
 ]

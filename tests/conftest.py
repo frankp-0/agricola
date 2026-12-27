@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Franklin Ockerman
 # See LICENSE.txt file for full license text
 
-"""Shared pytest setup: a persistent JAX compilation cache and the toy datasets.
+"""Shared pytest setup: a JAX compilation cache, three CPU devices and the toy datasets.
 
 Most of the test suite's run time is JAX compiling kernels for each test's array
 shapes, not running them. The persistent compilation cache stores compiled kernels on
@@ -13,6 +13,10 @@ always recompiled and never served stale.
 The cache lives in `.jax_cache/` at the repository root (git-ignored). Set
 `JAX_COMPILATION_CACHE_DIR` to use another folder, or delete the folder to clear it.
 This only affects the tests, not agricola itself.
+
+JAX also gets three CPU devices, so every step 2 test splits its blocks across devices
+(see `agricola.pipeline.step2.devices`). Three does not divide most block lengths, so
+the padding is exercised too.
 """
 
 import os
@@ -30,6 +34,7 @@ jax.config.update("jax_compilation_cache_dir", _CACHE_DIR)
 # the tests those add up.
 jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
 jax.config.update("jax_persistent_cache_min_entry_size_bytes", 0)
+jax.config.update("jax_num_cpu_devices", 3)
 
 
 ### ─────────────────────────────────────────────────────────────

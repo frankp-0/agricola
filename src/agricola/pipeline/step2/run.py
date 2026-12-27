@@ -15,6 +15,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
@@ -29,6 +30,7 @@ from ..progress import ProgressReporter
 from ..writer import ParquetRotatingWriter
 from .block import _block_results, _dump_test_func_call, _kernel_call, _load_block, _results_table
 from .config import Step2Config
+from .devices import run_on_devices
 from .het_vs_hom import _het_vs_hom
 from .null_model import _blocks_by_chromosome, _loco_predictions, _null_model, _NullModel
 
@@ -68,7 +70,7 @@ def _step2_block(
         _dump_test_func_call(debug_dump_path, kernel, kernel_args, block, config)
 
     _, B, K, _ = data.G.shape
-    results = _block_results(kernel(*kernel_args), B, K, P)
+    results = _block_results(run_on_devices(kernel, kernel_args, config.n_devices), B, K, P)
     results = _het_vs_hom(results, data, null, config)
     return _results_table(dataset, block, phenotypes, data, results)
 
@@ -146,6 +148,7 @@ def step2(
     p_het_threshold: float = 1.0,
     min_ac_g: int | None = None,
     min_ac_h: int | None = None,
+    devices: int | None = None,
     debug_dump_path: str | Path | None = None,
 ) -> None:
     """Run step 2: local-ancestry-aware association tests, written as Parquet files.
@@ -182,6 +185,9 @@ def step2(
             value; 0 never reports it and 1 always does.
         min_ac_g: Minimum minor allele count for the ancestry-specific columns.
         min_ac_h: Minimum minor allele count for the homogeneous column.
+        devices: Number of JAX devices to split each block's variants across, or None
+            for all of them. On CPU, JAX sees one device unless more are configured
+            (`jax_num_cpu_devices`), which the command line does.
         debug_dump_path: Developer option: write the first block's kernel inputs, kernel
             name and settings to this .npz file for troubleshooting.
     """
@@ -193,6 +199,10 @@ def step2(
         min_ac_h = min_ac
     if min_ac_g < 0 or min_ac_h < 0:
         raise ValueError("min_ac_g and min_ac_h must be non-negative.")
+    n_available = len(jax.devices())
+    n_devices = n_available if devices is None else devices
+    if not 1 <= n_devices <= n_available:
+        raise ValueError(f"devices must be between 1 and {n_available} (the devices JAX sees).")
 
     if impute:
         M = jnp.ones(shape=jnp.asarray(Y).shape)
@@ -232,6 +242,7 @@ def step2(
         block_size=B,
         chrom=chrom,
         variants=variants,
+        n_devices=n_devices,
     )
 
     # Create writer, only once the inputs are known to be valid, so an invalid call

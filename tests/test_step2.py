@@ -8,6 +8,7 @@ Step 2's numbers are pinned by test_step2_golden.py; the kernels are tested in
 test_statistics.py. This file covers:
 
 - Input validation: a table of invalid inputs and the expected error.
+- Splitting blocks across devices changes results only by rounding.
 - Behaviors behind fixed bugs: allele-count filters, the selection for the binary
   het-vs-hom pass, empty blocks, and earlier results kept on an invalid call but
   replaced by a valid one with overwrite.
@@ -100,6 +101,41 @@ def test_step2_rejects_invalid_inputs(tmp_path, toy_lanc_datasets, overrides, er
     )
     with pytest.raises(error, match=match):
         step2(**{**args, **overrides})
+
+
+@pytest.mark.parametrize(("trait_type", "test_type"), [("qt", "wald"), ("bt", "score")])
+def test_step2_results_do_not_depend_on_device_count(
+    tmp_path, toy_lanc_datasets, trait_type, test_type
+):
+    """One device and three (see conftest.py) give the same rows and, up to rounding, the
+    same numbers. Blocks of 7 variants are padded to 9 for three devices. Runs in float64,
+    because in float32 rounding can move log10 p-values near 0 by more than a tolerance."""
+    Y, X, step1_predictions = _step2_inputs()
+    if trait_type == "bt":
+        Y = jnp.round(expit(Y))
+    results = {}
+    for devices in (1, 3):
+        outdir = tmp_path / str(devices)
+        with jax.enable_x64(True):
+            step2(
+                toy_lanc_datasets,
+                Y,
+                X,
+                step1_predictions,
+                outdir,
+                ["0", "1", "2"],
+                trait_type,
+                test_type,
+                B=7,
+                partition_phenotype=False,
+                devices=devices,
+            )
+        results[devices] = pd.read_parquet(outdir)
+
+    one, three = results[1], results[3]
+    numbers = [c for c in one.columns if one[c].dtype.kind == "f"]
+    pd.testing.assert_frame_equal(one.drop(columns=numbers), three.drop(columns=numbers))
+    np.testing.assert_allclose(one[numbers], three[numbers], rtol=1e-10, atol=1e-12, equal_nan=True)
 
 
 def test_step2_applies_independent_g_and_h_allele_thresholds(tmp_path, toy_lanc_datasets):
@@ -243,6 +279,7 @@ def test_step2_skips_diff_for_unconverged_binary_first_pass(
         phenotypes,
         "bt",
         p_het_threshold=0.999999,
+        devices=1,  # the stand-in kernel cannot be split across devices
     )
 
     output_files = list(outdir.glob("*/*.parquet"))

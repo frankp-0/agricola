@@ -35,6 +35,7 @@ from .options import (
     Covar,
     CovarFile,
     CovarList,
+    Devices,
     DoublePrecision,
     H2Prior,
     Impute,
@@ -72,6 +73,7 @@ from .runtime import (
     logger,
     print_welcome,
     report_devices,
+    set_cpu_devices,
     setup_logging,
 )
 
@@ -307,12 +309,14 @@ def step2(
             ),
         ),
     ] = None,
+    devices: Devices = None,
     backend: Backend = None,
     log: Log = None,
     verbose: Verbose = False,
 ) -> None:
     """Run step 2: local-ancestry-aware association tests, written to --outdir."""
     setup_logging(log, verbose)
+    set_cpu_devices(devices)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
     _set_double_precision(double_precision)
@@ -372,6 +376,7 @@ def step2(
         p_het_threshold=p_het_threshold,
         min_ac_g=min_ac_g,
         min_ac_h=min_ac_h,
+        devices=devices,
         debug_dump_path=debug_dump_path,
     )
 
@@ -420,6 +425,7 @@ def all_steps(
     prune_blocks: PruneBlocks = True,
     partition_phenotypes: PartitionPhenotypes = True,
     max_rows: MaxRows = None,
+    devices: Devices = None,
     backend: Backend = None,
     log: Log = None,
     memory_mode: MemoryModeOption = MemoryMode.STANDARD,
@@ -427,6 +433,7 @@ def all_steps(
 ) -> None:
     """Run step 1 and step 2 in one go, without writing the step 1 predictions."""
     setup_logging(log, verbose)
+    set_cpu_devices(devices)
     report_devices(backend)
     logger.debug(get_options_msg(locals()))
     _set_double_precision(double_precision)
@@ -502,6 +509,7 @@ def all_steps(
         p_het_threshold=p_het_threshold,
         min_ac_g=min_ac_g,
         min_ac_h=min_ac_h,
+        devices=devices,
     )
 
 

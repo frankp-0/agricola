@@ -80,6 +80,7 @@ These are the non-global options for `step2`:
 | `--partition-phenotypes` | | optional | Whether to write output Parquet files into one folder per phenotype, e.g. `outdir/trait0/part-0_000000.parquet`. With many phenotypes this can produce very small files unless `--max-rows` is increased [default: `--partition-phenotypes`] |
 | `--max-rows` | INTEGER | optional | Maximum number of rows per phenotype to keep in memory before writing an output file. Defaults to 5000000 / number of phenotypes |
 | `--debug-dump-path` | TEXT | optional | Developer option: write the selected statistics kernel inputs for the first variant block to this `.npz` file |
+| `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split step 2 across. On Linux, the default counts only the CPU cores the job may use (e.g. its Slurm allocation) [default: all available] |
 
 !!! info
 
@@ -148,6 +149,7 @@ These are the non-global options for `all-steps`
 | `--memory-mode` | TEXT | optional | Ridge memory strategy for step 1: `standard` (broadcasted), `low` (sequential over alphas), or `lowest` (sequential over alphas and folds) [default: `standard`] |
 | `--partition-phenotypes` | | optional | Whether to write output Parquet files into one folder per phenotype, e.g. `outdir/trait0/part-0_000000.parquet`. With many phenotypes this can produce very small files unless `--max-rows` is increased [default: `--partition-phenotypes`] |
 | `--max-rows` | INTEGER | optional | Maximum number of rows per phenotype to keep in memory before writing an output file. Defaults to 5000000 / number of phenotypes |
+| `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split step 2 across. On Linux, the default counts only the CPU cores the job may use (e.g. its Slurm allocation) [default: all available] |
 
 !!! info
 

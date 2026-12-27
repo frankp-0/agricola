@@ -325,19 +325,30 @@ def mask_result(
     )
 
 
-def make_blockwise(fun, inner_axes, outer_axes, out_axes=-1):
+def make_blockwise(fun, inner_axes, outer_axes=None, out_axes=-1):
     """Compile a single-variant kernel for a block: map over variants, then phenotypes.
+
+    The compiled function's `variant_axes` attribute gives the axis of each argument
+    that holds the block's variants, or None, so that a block can be split across
+    devices (see `agricola.pipeline.step2.devices`). Outputs have variants on axis 0.
 
     Args:
         fun: Kernel for one variant and one phenotype.
         inner_axes: `vmap` input axes for the variant dimension.
-        outer_axes: `vmap` input axes for the phenotype dimension.
+        outer_axes: `vmap` input axes for the phenotype dimension, or None to map over
+            variants only (all phenotypes share one design).
         out_axes: `vmap` output axis for the phenotype dimension.
     """
-    return jit(
-        vmap(
-            vmap(fun, in_axes=inner_axes),
-            in_axes=outer_axes,
-            out_axes=out_axes,
+    blockwise = vmap(fun, in_axes=inner_axes)
+    if outer_axes is None:
+        variant_axes = tuple(inner_axes)
+    else:
+        blockwise = vmap(blockwise, in_axes=outer_axes, out_axes=out_axes)
+        # The phenotype axis is removed before the variant axis is mapped
+        variant_axes = tuple(
+            None if inner is None else inner + (outer is not None and outer <= inner)
+            for inner, outer in zip(inner_axes, outer_axes, strict=True)
         )
-    )
+    compiled = jit(blockwise)
+    compiled.variant_axes = variant_axes  # pyright: ignore[reportAttributeAccessIssue]
+    return compiled

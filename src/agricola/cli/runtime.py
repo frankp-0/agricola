@@ -71,6 +71,28 @@ def setup_logging(log_file: str | None, verbose: bool = False) -> None:
         root_logger.addHandler(file_handler)
 
 
+def set_cpu_devices(devices: int | None) -> None:
+    """Give JAX one CPU device per usable core, or `devices` of them.
+
+    JAX treats the CPU as a single device by default, so step 2 could not split blocks
+    across cores. This must run before JAX starts its backend (before `report_devices`).
+
+    Args:
+        devices: Number of CPU devices, or None for the number of CPU cores this
+            process may use (on Linux, this respects Slurm and other CPU limits).
+    """
+    import jax
+
+    if devices is None:
+        sched_getaffinity = getattr(os, "sched_getaffinity", None)
+        devices = len(sched_getaffinity(0)) if sched_getaffinity else (os.cpu_count() or 1)
+    try:
+        jax.config.update("jax_num_cpu_devices", devices)
+    except RuntimeError:
+        # JAX has already started, e.g. when the CLI is called from Python: keep its devices
+        logger.debug("JAX already started; keeping its CPU devices.")
+
+
 def report_devices(backend: str | None = None):
     """Select the JAX backend and log the backend and devices in use.
 
