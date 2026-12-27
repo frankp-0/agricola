@@ -15,6 +15,7 @@
 """
 
 from pathlib import Path
+from typing import cast
 
 import jax
 import jax.numpy as jnp
@@ -22,9 +23,10 @@ import numpy as np
 import pytest
 from jax.scipy.special import expit
 
+from agricola.io.genotypes import PgenData
 from agricola.numerical.linear_algebra import stdize
-from agricola.pipeline.step1.cross_validation import fold_rows, get_cv_mask
-from agricola.pipeline.step1.level0 import _level0_ridge, level0
+from agricola.pipeline.step1.cross_validation import fold_rows, get_cv_mask, split_folds
+from agricola.pipeline.step1.level0 import _level0_block, _level0_ridge, level0
 from agricola.pipeline.step1.level1 import (
     _bt_cv_loglik,
     _cv_chromosome_contributions,
@@ -97,7 +99,7 @@ def test_level0_ridge_matches_direct_fits_per_fold():
     23 samples in 5 folds so the folds differ in size."""
     rng = np.random.default_rng(1)
     N, B, P, C, M = 23, 6, 2, 2, 40
-    G = rng.integers(0, 2, size=(N, B, 2)).astype(float)
+    G = rng.integers(0, 3, size=(N, B)).astype(float)
     Y = rng.normal(size=(N, P))
     Q, _ = np.linalg.qr(rng.normal(size=(N, C)))
     h2 = np.array([0.2, 0.7])
@@ -107,7 +109,7 @@ def test_level0_ridge_matches_direct_fits_per_fold():
     with jax.enable_x64(True):
         actual = np.asarray(_level0_ridge(G, Y, Q, fold_rows(test_mask), M, jnp.asarray(h2)))
 
-        X = np.asarray(stdize(jnp.asarray(G.sum(axis=2) - Q @ (Q.T @ G.sum(axis=2)))))
+        X = np.asarray(stdize(jnp.asarray(G - Q @ (Q.T @ G))))
         expected = np.zeros((N, P, len(h2)))
         for a, alpha in enumerate(M * (1 - h2) / h2):
             for held_out in test_mask.T:
@@ -117,29 +119,41 @@ def test_level0_ridge_matches_direct_fits_per_fold():
     np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-12)
 
 
-def test_level0_ridge_mean_imputes_missing_calls():
-    """Missing calls (-9 on both alleles) give the same predictions as replacing them
-    with the variant's mean dosage over the observed samples."""
+class _DosageDataset:
+    """Stand-in for PgenData that returns fixed dosages."""
+
+    def __init__(self, dosages):
+        self.dosages = dosages
+
+    def get_dosages(self, block):
+        return self.dosages[:, block]
+
+
+def test_level0_block_mean_imputes_missing_calls():
+    """Missing calls (-9) give the same predictions as replacing them with the variant's
+    mean dosage over the samples in the analysis (not the samples left out)."""
     rng = np.random.default_rng(6)
     N, B, P = 15, 4, 2
-    G = rng.integers(0, 2, size=(N, B, 2))
-    missing = np.zeros((N, B), dtype=bool)
-    missing[[0, 3, 7], [0, 0, 2]] = True
-    G[missing] = -9
+    dosages = rng.integers(0, 3, size=(N + 3, B)).astype(np.int8)
+    dosages[[0, 3, 7], [0, 0, 2]] = -9
+    idx_sample = np.arange(3, N + 3)  # samples 0-2 are not in the analysis
     Y = rng.normal(size=(N, P))
     Q, _ = np.linalg.qr(rng.normal(size=(N, 2)))
     h2 = jnp.array([0.3, 0.6])
     _, test_mask = get_cv_mask(N, 3, jax.random.key(7))
     rows = fold_rows(test_mask)
 
-    dosage = G.sum(axis=2).astype(float)
+    imputed = dosages[idx_sample].astype(float)
     for b in range(B):
-        dosage[missing[:, b], b] = dosage[~missing[:, b], b].mean()
-    G_imputed = np.stack([dosage, np.zeros_like(dosage)], axis=2)
+        missing = imputed[:, b] < 0
+        imputed[missing, b] = imputed[~missing, b].mean()
 
     with jax.enable_x64(True):
-        actual = _level0_ridge(G, Y, Q, rows, 50, h2)
-        expected = _level0_ridge(G_imputed, Y, Q, rows, 50, h2)
+        block = np.arange(B)
+        dataset = cast(PgenData, _DosageDataset(dosages))
+        Y_, Q_, idx = jnp.asarray(Y), jnp.asarray(Q), jnp.asarray(idx_sample)
+        actual = _level0_block(dataset, Y_, Q_, rows, idx, block, h2, 50, B)
+        expected = _level0_ridge(imputed, Y, Q, rows, 50, h2)
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
 
 
@@ -245,7 +259,8 @@ def test_cv_chromosome_contributions_use_each_samples_own_fold():
     fold = np.argmax(np.asarray(test_mask), axis=1)
 
     rows = fold_rows(test_mask)
-    actual = _cv_chromosome_contributions(jnp.asarray(Z), jnp.asarray(beta), chromosome_mask, rows)
+    Z_folds = split_folds(jnp.asarray(Z), rows)
+    actual = _cv_chromosome_contributions(Z_folds, jnp.asarray(beta), chromosome_mask, rows, N)
     expected = np.einsum("nb,anb,bc->nac", Z, beta[:, fold, :], chromosome_mask)
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
 

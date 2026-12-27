@@ -4,10 +4,7 @@
 
 ## Memory
 
-- Level 0: read dosages as int8 (pgenlib `read_list`) instead of int32 alleles.
-- Level 1: load each phenotype's predictions into one preallocated array and split the
-  folds once.
-- Level 0: write predictions to memory-mapped .npy files instead of holding them in RAM.
+- Require the lanctools release with int8 `get_geno` (4x smaller step 2 genotype reads).
 - Step 2: measure block memory at biobank scale ((N, B, K, P) arrays in `_prep_block`).
 
 ## Parallelism

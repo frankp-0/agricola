@@ -36,14 +36,16 @@ class PgenData:
             self.pvar.close()
             self._closed = True
 
-    def get_geno(self, indices: NDArray[np.uint32]) -> NDArray[np.int32]:
-        """Query phased genotypes for a set of variants."""
+    def get_dosages(self, indices: NDArray[np.uint32]) -> NDArray[np.int8]:
+        """Alternate allele dosages for a set of variants, (N, B), with -9 where missing.
+
+        Read as int8, a quarter of the memory of int32 and an eighth of int32 alleles.
+        """
         if self._closed:
             raise RuntimeError("PgenData is closed")
-        n_samples = self.pgen.get_raw_sample_ct()
-        alleles = np.empty((len(indices), 2 * n_samples), dtype=np.int32)
-        self.pgen.read_alleles_list(indices, alleles)
-        return alleles.reshape(len(indices), n_samples, 2).transpose(1, 0, 2)
+        dosages = np.empty((len(indices), self.pgen.get_raw_sample_ct()), dtype=np.int8)
+        self.pgen.read_list(indices, dosages)
+        return dosages.T
 
 
 def impute_dosages(G: Array) -> Array:
@@ -70,7 +72,7 @@ def deconvolve(geno: Array, lanc: Array, n_ancestries: int) -> tuple[Array, Arra
 
     Args:
         geno: Allele on each haplotype, negative where missing (pgenlib uses -9),
-            (N, B, 2).
+            (N, B, 2). Any integer type; counts are summed in int32 or wider.
         lanc: Ancestry of each haplotype, (N, B, 2).
         n_ancestries: Number of ancestries K.
 

@@ -95,6 +95,29 @@ def _ridge_penalties(h2_prior: Array, n_columns: int, logistic: bool = False) ->
     return penalty * 3 / np.pi**2 if logistic else penalty
 
 
+def _load_level0_predictions(files: list[str], dtype) -> tuple[Array, list[int]]:
+    """Read one phenotype's level 0 predictions for all chromosomes, side by side.
+
+    The files are copied into one preallocated array, so the predictions are held only
+    once on the host before moving to the device.
+
+    Args:
+        files: The phenotype's prediction files, one per chromosome, in column order.
+        dtype: Data type of the result.
+
+    Returns:
+        The predictions, (N, B), and the number of columns from each chromosome.
+    """
+    shapes = [np.load(f, mmap_mode="r").shape for f in files]  # reads only the headers
+    n_blocks = [n for _, n in shapes]
+    Z = np.empty((shapes[0][0], sum(n_blocks)), dtype=dtype)
+    col0 = 0
+    for f, n in zip(files, n_blocks, strict=True):
+        Z[:, col0 : col0 + n] = np.load(f)
+        col0 += n
+    return jnp.asarray(Z), n_blocks
+
+
 def _chromosome_mask(n_blocks: list[int], n_columns: int, dtype) -> NDArray:
     """Which chromosome each level 0 prediction column belongs to, (B, C).
 
@@ -110,23 +133,24 @@ def _chromosome_mask(n_blocks: list[int], n_columns: int, dtype) -> NDArray:
 
 
 def _cv_chromosome_contributions(
-    Z: Array, beta: Array, chromosome_mask: NDArray, rows: Array
+    Z_folds: Array, beta: Array, chromosome_mask: NDArray, rows: Array, N: int
 ) -> Array:
     """Out-of-fold predictions split into each chromosome's contribution.
 
     Args:
-        Z: Level 0 predictions, (N, B).
+        Z_folds: Level 0 predictions split into folds by `split_folds`, (K, n, B).
         beta: Level 1 coefficients for each penalty and fold, (A, K, B).
         chromosome_mask: From `_chromosome_mask`, (B, C).
         rows: Samples held out in each fold, from `fold_rows`, (K, n).
+        N: Number of samples.
 
     Returns:
         Each sample's prediction from the fold it is held out in, split by chromosome,
         (N, A, C).
     """
     beta_by_chromosome = beta[:, :, :, None] * chromosome_mask[None, None, :, :]
-    eta_folds = jnp.einsum("knb,akbc->knac", split_folds(Z, rows), beta_by_chromosome)
-    return merge_folds(eta_folds, rows, Z.shape[0])
+    eta_folds = jnp.einsum("knb,akbc->knac", Z_folds, beta_by_chromosome)
+    return merge_folds(eta_folds, rows, N)
 
 
 def _loco_predictions(
@@ -147,7 +171,7 @@ def _loco_predictions(
 
 
 def _ridge_cv_qt(
-    Z: Array,
+    Z_folds: Array,
     Y: Array,
     rows: Array,
     h2_prior: Array,
@@ -156,7 +180,8 @@ def _ridge_cv_qt(
     """Level 1 ridge regression with K-fold cross-validation, for a quantitative trait.
 
     Args:
-        Z: Level 0 predictions, all chromosomes' blocks side by side, (N, B).
+        Z_folds: Level 0 predictions, all chromosomes' blocks side by side, split into
+            folds by `split_folds`, (K, n, B).
         Y: Phenotype, (N,).
         rows: Samples held out in each fold, from `fold_rows`, (K, n).
         h2_prior: Prior SNP heritabilities, one ridge penalty each, (A,).
@@ -166,11 +191,12 @@ def _ridge_cv_qt(
         The LOCO predictions, (N, C), and the whole-genome prediction, (N,), for the
         penalty chosen by cross-validation.
     """
-    _, B = Z.shape
+    B = Z_folds.shape[2]
     alphas = _ridge_penalties(h2_prior, B)
 
-    beta = _fit_ridge_cv(split_folds(Z, rows), split_folds(Y[:, None], rows), alphas)[..., 0]
-    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), rows)
+    beta = _fit_ridge_cv(Z_folds, split_folds(Y[:, None], rows), alphas)[..., 0]
+    chromosome_mask = _chromosome_mask(n_blocks, B, Z_folds.dtype)
+    eta = _cv_chromosome_contributions(Z_folds, beta, chromosome_mask, rows, len(Y))
 
     # Choose the penalty with the smallest cross-validation error
     eta_all = np.sum(eta, axis=2)
@@ -221,7 +247,8 @@ def _ridge_cv_bt(
         beta = logistic_ridge_lowmem(Z, Y, offset, train_mask, alphas)
     else:
         beta = _fit_logistic_ridge(Z, Y, offset, train_mask, alphas)  # AKB
-    eta = _cv_chromosome_contributions(Z, beta, _chromosome_mask(n_blocks, B, Z.dtype), rows)
+    chromosome_mask = _chromosome_mask(n_blocks, B, Z.dtype)
+    eta = _cv_chromosome_contributions(split_folds(Z, rows), beta, chromosome_mask, rows, len(Y))
 
     # Choose the penalty with the largest cross-validation log-likelihood
     eta_all = np.sum(eta, axis=2)
@@ -336,9 +363,7 @@ def level1(
     with ProgressReporter(Y.shape[1], "phenotypes", logger) as pbar:
         for p in range(P):
             pheno: str = phenotypes[p]
-            Zs = [np.asarray(np.load(v), dtype=Y.dtype) for v in level0_files[pheno].values()]
-            n_blocks = [z.shape[1] for z in Zs]
-            Z = jnp.concatenate(Zs, axis=1)
+            Z, n_blocks = _load_level0_predictions(list(level0_files[pheno].values()), Y.dtype)
 
             if trait == TraitType.BT:
                 observed = observed_all[:, p]
@@ -369,8 +394,11 @@ def level1(
                     )
 
             else:
+                # Only the fold-split copy is needed, so free the other
+                Z_folds = split_folds(Z, rows)
+                del Z
                 loco_p, all_p = _ridge_cv_qt(
-                    Z=Z, Y=Y[:, p], rows=rows, h2_prior=h2_prior, n_blocks=n_blocks
+                    Z_folds=Z_folds, Y=Y[:, p], rows=rows, h2_prior=h2_prior, n_blocks=n_blocks
                 )
 
             loco_arr[:, p, :] = loco_p

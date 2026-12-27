@@ -205,6 +205,18 @@ def test_deconvolve_imputes_missing_alleles_from_their_ancestry():
     np.testing.assert_array_equal(L[:, 0, :], [[1, 1], [2, 0], [0, 2], [1, 1]])
 
 
+def test_deconvolve_counts_int8_genotypes_without_overflow():
+    """int8 genotypes (as lanctools returns them) are counted in a wider type: 200
+    samples have 399 observed haplotypes, more than int8 can hold."""
+    geno = jnp.ones((200, 1, 2), dtype=jnp.int8).at[0, 0, 0].set(-9)
+    lanc = jnp.zeros((200, 1, 2), dtype=jnp.uint8)
+
+    G, L = deconvolve(geno, lanc, 2)
+
+    np.testing.assert_array_equal(G[:, 0, :], np.tile([2, 0], (200, 1)))
+    np.testing.assert_array_equal(L[:, 0, :], np.tile([2, 0], (200, 1)))
+
+
 def test_prep_block_filters_on_minor_allele_count():
     """Major-allele counts must not bypass G or H allele-count filters."""
     G = jnp.array([[[1, 1]], [[1, 1]], [[1, 1]], [[0, 0]]])

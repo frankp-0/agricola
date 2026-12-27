@@ -48,15 +48,19 @@ def fold_rows(test_mask: ArrayLike) -> Array:
     return jnp.asarray(np.stack([np.pad(r, (0, n - len(r)), constant_values=N) for r in rows]))
 
 
+@jax.jit
 def split_folds(X: Array, rows: Array) -> Array:
     """Each fold's rows of X, (K, n, ...), with zero rows as padding.
+
+    Compiled so that the gather and the padding make a single copy of X.
 
     Args:
         X: Values for each sample, (N, ...).
         rows: From `fold_rows`, (K, n).
     """
-    X_padded = jnp.concatenate([X, jnp.zeros((1, *X.shape[1:]), dtype=X.dtype)])
-    return X_padded[rows]
+    padding = rows >= X.shape[0]
+    X_folds = X[jnp.where(padding, 0, rows)]
+    return jnp.where(padding.reshape(padding.shape + (1,) * (X.ndim - 1)), 0, X_folds)
 
 
 def merge_folds(X_folds: Array, rows: Array, N: int) -> Array:

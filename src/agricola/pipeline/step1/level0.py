@@ -41,7 +41,7 @@ def _level0_ridge(G, Y, Q, rows, M, h2_prior):
     """Out-of-fold ridge predictions from one block of genotypes.
 
     Args:
-        G: Haplotype allele counts for the block, negative where missing, (N, B, 2).
+        G: Allele dosages for the block, missing calls already imputed, (N, B).
         Y: Phenotypes, residualized on covariates and standardized, (N, P).
         Q: Orthonormal basis of the covariates, (N, C).
         rows: Samples held out in each fold, from `fold_rows`, (K, n).
@@ -51,8 +51,8 @@ def _level0_ridge(G, Y, Q, rows, M, h2_prior):
     Returns:
         Standardized out-of-fold predictions for each phenotype and penalty, (N, P, A).
     """
-    # Mean-impute missing calls, then residualize by covariates and standardize
-    G = impute_dosages(G[:, :, 0] + G[:, :, 1])
+    # Residualize by covariates and standardize
+    G = G.astype(Y.dtype)
     G = stdize(G - (Q @ (Q.T @ G)))
 
     # Calculate penalties based on prior heritability
@@ -96,13 +96,14 @@ def _level0_block(
     Returns:
         Out-of-fold predictions for each phenotype and penalty, (N, P, A).
     """
-    geno = dataset.get_geno(block)
-
-    G = jnp.asarray(geno)
-    G.block_until_ready()
-
+    geno = dataset.get_dosages(block)
     if idx_sample is not None:
-        G = G[idx_sample]
+        geno = geno[np.asarray(idx_sample)]
+
+    # Checking on the host keeps the imputation out of blocks without missing calls
+    G = jnp.asarray(geno)
+    if np.any(geno < 0):
+        G = impute_dosages(G)
 
     if block.shape[0] == B:
         Z_block = _level0_ridge_jit(G, Y, Q, rows, M, h2_prior)
@@ -212,8 +213,15 @@ def level0(
 
             n_blocks = len(blocks)
 
+            # Write predictions straight to disk rather than holding them in memory;
+            # column-major, so each block's columns are contiguous.
             fnames = [str(output_dir / f"{pheno}_{chrom}.npy") for pheno in phenotypes]
-            Zs = np.empty((N, len(phenotypes), n_blocks * K), dtype=Y.dtype)
+            outputs = [
+                np.lib.format.open_memmap(
+                    f, mode="w+", dtype=Y.dtype, shape=(N, n_blocks * K), fortran_order=True
+                )
+                for f in fnames
+            ]
 
             col0 = 0
             with ProgressReporter(n_blocks, "block", logger, desc=f"chr{chrom}") as pbar:
@@ -229,12 +237,14 @@ def level0(
                         M=M,
                         B=B,
                     )
-                    Zs[:, :, col0 : col0 + K] = Z_block
+                    for p, output in enumerate(outputs):
+                        output[:, col0 : col0 + K] = Z_block[:, p, :]
                     col0 += K
                     pbar.update(1)
 
-            for p in range(len(phenotypes)):
-                np.save(fnames[p], Zs[:, p, :])
+            for output in outputs:
+                output.flush()
+            del outputs
 
             level0_files_chrom[chrom] = fnames
         time_ds = str(timedelta(seconds=int(time.perf_counter() - time_ds_start)))
