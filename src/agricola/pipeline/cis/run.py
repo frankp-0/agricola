@@ -33,17 +33,11 @@ from ..progress import ProgressReporter
 from ..step2.block import _block_results, _kernel_call, _load_block, _results_table
 from ..step2.config import Step2Config
 from ..step2.devices import run_on_devices
-from ..step2.memory import auto_block_size, lanes_that_fit
+from ..step2.memory import auto_block_size
 from ..step2.null_model import _blocks_by_chromosome, _null_model, _NullModel
 from ..writer import ParquetRotatingWriter
 from .pairing import _block_genes, _genes_per_variant, _max_block_genes
-from .permutations import (
-    block_minima,
-    gene_pvalues,
-    permutation_indices,
-    permuted_expression,
-    permuted_log10p_cct,
-)
+from .permutations import block_minima, gene_pvalues, permutation_chunk, permutation_indices
 
 logger = logging.getLogger(__name__)
 
@@ -103,14 +97,8 @@ def _cis_block(
     if order is None:
         return table, paired.columns, None
 
-    minima = []
-    for start in range(0, len(order), chunk):
-        Y_perm = permuted_expression(Y[:, paired.columns], Q[:, :, 0], order[start : start + chunk])
-        kernel, kernel_args = _kernel_call(data, null._replace(Y=Y_perm), config)
-        result = run_on_devices(kernel, kernel_args, config.n_devices)
-        log10p_cct = permuted_log10p_cct(result, B, n_genes * chunk)
-        minima.append(block_minima(log10p_cct, data.reported, n_genes))
-    return table, paired.columns, np.concatenate(minima, axis=1)
+    minima = block_minima(data, Y[:, paired.columns], Q[:, :, 0], order, chunk, config)
+    return table, paired.columns, minima
 
 
 def _lead_variants(pairs: pd.DataFrame) -> pd.DataFrame:
@@ -131,7 +119,6 @@ def _cis_chromosome(
     idx_sample: Array | None,
     config: Step2Config,
     order: np.ndarray | None = None,
-    lanes: int = 0,
 ) -> tuple[list[pd.DataFrame], np.ndarray | None]:
     """Test one chromosome's blocks, writing the nominal results.
 
@@ -146,8 +133,6 @@ def _cis_chromosome(
         idx_sample: Rows of the .psam file to use, (N,), or None for all.
         config: Settings for this run.
         order: Sample orders of the permutations, (R, N), or None for none.
-        lanes: Lanes (variants times phenotypes) that fit in memory at once, which sets
-            how many permutations are tested together.
 
     Returns:
         Each block's lead variant per gene (see `_lead_variants`), and with permutations,
@@ -162,7 +147,8 @@ def _cis_chromosome(
         minima = np.full((len(genes), R), np.inf)
         # Test as many permutations at once as fit, in equal chunks so each compiles once;
         # the last chunk is padded with repeated permutations, which are then dropped
-        chunk = min(R, max(1, lanes // (config.block_size * n_genes)))
+        N, K = null.Y.shape[0], len(dataset.ancestries)
+        chunk = permutation_chunk(R, n_genes, N, config.block_size, K)
         n_chunks = -(-R // chunk)
         chunk = -(-R // n_chunks)
         order = np.concatenate([order, order[: n_chunks * chunk - R]])
@@ -245,7 +231,6 @@ def cis(
         devices: Number of JAX devices to split each block's variants across, or None for
             all of them.
         permutations: Number of permutations for the gene-level p-values, or 0 for none.
-            Each costs about as much as the nominal scan.
         seed: Random seed for the permutations.
     """
     min_ac_g = min_ac if min_ac_g is None else min_ac_g
@@ -272,9 +257,7 @@ def cis(
         per_variant = _genes_per_variant(genes, window)
         B = auto_block_size(N, per_variant, len(datasets[0].ancestries), n_devices)
     n_devices = min(n_devices, B)
-    K = len(datasets[0].ancestries)
     order = permutation_indices(permutations, N, seed) if permutations else None
-    lanes = lanes_that_fit(N, K) if permutations else 0
     minima = np.full((len(genes), permutations), np.inf)
 
     config = Step2Config(
@@ -321,7 +304,6 @@ def cis(
                             idx_sample,
                             config,
                             order,
-                            lanes,
                         )
                         leads += chrom_leads
                         if chrom_minima is not None:

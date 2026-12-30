@@ -8,22 +8,31 @@
   cis mapping inherits step 2's tested statistics (pairing and padding change nothing).
 - Each gene's lead variant is its smallest CCT p-value, and genes with no variants in
   their window are listed with none.
-- Permutations: each permutation's minimum equals the lead CCT p-value of cis mapping on
-  that permutation of the residualized expression, also when permutations are tested in
-  padded chunks. The beta p-value's small-p asymptote continues the exact CDF, and the
-  q-values are Storey's (pi0 times Benjamini-Hochberg).
+- Permutations: each permutation's minimum (from the permutation kernels) equals the
+  lead CCT p-value of cis mapping on that permutation of the residualized expression
+  (from the step 2 kernels), for score and Wald tests with and without the
+  local-ancestry adjustment, also when permutations are tested in padded chunks. The
+  beta p-value's small-p asymptote continues the exact CDF, and the q-values are
+  Storey's (pi0 times Benjamini-Hochberg). The permutation kernels' float32 CCT matches
+  step 2's, including at p = 1, and its closed-form chi-square tails match scipy.
 - Input validation: a table of invalid inputs and the expected error.
 """
 
+from typing import Any
+
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pytest
-from scipy.stats import false_discovery_control
+from scipy.stats import chi2, false_discovery_control
 
 from agricola import step2
 from agricola.pipeline.cis import cis, run
 from agricola.pipeline.cis.permutations import _log10p_beta, _log10q_storey, permutation_indices
+from agricola.pipeline.step2.block import _log10p_cct as _step2_log10p_cct
+from agricola.statistics.permutation import _chi2_tails
+from agricola.statistics.permutation import _log10p_cct as _permutation_log10p_cct
 
 WINDOW = 8_000_000
 
@@ -100,14 +109,17 @@ def test_cis_lead_variant_is_each_genes_smallest_cct(tmp_path, toy_lanc_datasets
     assert pd.isna(genes.loc["GENE_D", "LOG10P_CCT"])
 
 
+@pytest.mark.parametrize("test_type", ["score", "wald"])
+@pytest.mark.parametrize("adjust_lanc", [True, False])
 def test_permutation_minima_match_cis_on_permuted_expression(
-    tmp_path, toy_lanc_datasets, monkeypatch
+    tmp_path, toy_lanc_datasets, monkeypatch, test_type, adjust_lanc
 ):
-    """Minima from cis with 3 permutations, against cis run on each permuted copy of the
-    expression residualized on the covariates (which cis residualizes again). Memory is
-    patched to fit 2 permutations at once on chr22 (2 genes, so one chunk is padded) and
-    all 3 on chr20 (1 gene)."""
+    """Minima from cis with 3 permutations (the permutation kernels), against the step 2
+    kernels in cis run on each permuted copy of the expression residualized on the
+    covariates (which cis residualizes again). Chunks are patched to 2 permutations on
+    chr22 (2 genes, so one chunk is padded) and all 3 on chr20 (1 gene)."""
     Y, X = _inputs()
+    options: dict[str, Any] = dict(window=WINDOW, test_type=test_type, B=5, adjust_lanc=adjust_lanc)
     captured = {}
 
     def capture(observed, minima):
@@ -115,16 +127,39 @@ def test_permutation_minima_match_cis_on_permuted_expression(
         return pd.DataFrame(index=range(len(observed)))
 
     monkeypatch.setattr(run, "gene_pvalues", capture)
-    monkeypatch.setattr(run, "lanes_that_fit", lambda n_samples, n_ancestries: 20)
+    monkeypatch.setattr(run, "permutation_chunk", lambda R, n_genes, *_: 2 if n_genes > 1 else R)
     with jax.enable_x64(True):
-        cis(toy_lanc_datasets, Y, X, GENES, tmp_path / "perm", WINDOW, B=5, permutations=3, seed=4)
+        cis(toy_lanc_datasets, Y, X, GENES, tmp_path / "perm", permutations=3, seed=4, **options)
         X1 = np.column_stack([np.ones(len(X)), X])
         resid = Y - X1 @ np.linalg.lstsq(X1, Y, rcond=None)[0]
         for k, order in enumerate(permutation_indices(3, len(Y), seed=4)):
-            cis(toy_lanc_datasets, resid[order], X, GENES, tmp_path / f"{k}", WINDOW, B=5)
+            cis(toy_lanc_datasets, resid[order], X, GENES, tmp_path / f"{k}", **options)
             leads = pd.read_parquet(tmp_path / f"{k}" / "genes.parquet")
             expected = leads["LOG10P_CCT"].fillna(np.inf).to_numpy()
             np.testing.assert_allclose(captured["minima"][:, k], expected, rtol=1e-8)
+
+
+def test_float32_permutation_cct_matches_step2_cct():
+    """The permutation kernels' CCT, in float32, against step 2's float64 CCT over chi-square
+    values from 0 (p = 1) to p-values near 1e-12, including het and hom terms that nearly
+    cancel (one p-value near 1, the other small)."""
+    chisq = np.concatenate([[0.0, 1e-9, 1e-6], np.linspace(0.01, 50.0, 400)])
+    het, hom = np.meshgrid(chisq, chisq)
+    expected = _step2_log10p_cct(chi2.logsf(het, 2) / np.log(10), chi2.logsf(hom, 1) / np.log(10))
+    got = _permutation_log10p_cct(jnp.float32(het), 2, jnp.float32(hom), max_df=3)
+    np.testing.assert_allclose(got, expected, rtol=1e-4, atol=1e-6)
+
+
+def test_chi2_tails_match_scipy():
+    """Closed-form chi-square tails for df 1 to 6, against scipy, in float64."""
+    x = np.concatenate([[0.0, 1e-9, 1e-4], np.linspace(0.01, 80.0, 500)])
+    with jax.enable_x64(True):
+        for df in range(1, 7):
+            p, q = _chi2_tails(jnp.asarray(x), df, 6)
+            np.testing.assert_allclose(p, chi2.sf(x, df), rtol=1e-10, atol=1e-300)
+            if df <= 2:
+                np.testing.assert_allclose(q, chi2.cdf(x, df), rtol=1e-10, atol=1e-300)
+        assert np.isnan(_chi2_tails(jnp.asarray(x), 0, 6)[0]).all()
 
 
 def test_beta_pvalue_asymptote_continues_the_exact_cdf():

@@ -11,16 +11,27 @@ the gene-level p-value of the observed minimum, and Storey's q-values across gen
 the false discovery rate. The permutations are shared by all genes, as in tensorQTL.
 """
 
+from typing import cast
+
 import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 from jaxtyping import Array
-from scipy.special import betaln, chdtrc
+from scipy.special import betaln
 from scipy.stats import FitError, beta
 
 from ...numerical.linear_algebra import stdize
-from ...statistics.common import KernelResult
-from ..step2.block import _log10p_cct
+from ...statistics.permutation import (
+    permutation_cct_score,
+    permutation_cct_wald,
+    permutation_design_lanc,
+    permutation_design_nolanc,
+)
+from ...types import TestType
+from ..step2.block import _BlockData
+from ..step2.config import Step2Config
+from ..step2.devices import run_on_devices
+from ..step2.memory import available_bytes
 
 # Below this log10 p-value, the beta CDF is replaced by its asymptote (see `_log10p_beta`)
 _BETA_SMALL_LOG10P = -300.0
@@ -55,42 +66,59 @@ def permuted_expression(Y: Array, Q: Array, order: np.ndarray) -> Array:
     return stdize(Y - Q @ (Q.T @ Y))
 
 
-def permuted_log10p_cct(result: KernelResult, B: int, P: int) -> np.ndarray:
-    """CCT log10 p-values of the permuted copies, (B, P).
+def permutation_chunk(n_permutations: int, n_genes: int, n_samples: int, B: int, K: int) -> int:
+    """How many permutations of a block's genes to test at once, at least 1.
 
-    As `_block_results` computes them, but from only the het and hom tests that CCT
-    combines, and with `chdtrc` in place of `chi2.logsf`: about ten times faster, and as
-    accurate for permuted data, whose p-values are far above the 1e-308 where `chdtrc`
-    underflows.
+    A chunk holds a few float64 copies of the permuted expression, (N, R * G), and a
+    few dozen values per variant and column in the kernel, (B, R * G); it may use the
+    memory a step 2 block may use (see `agricola.pipeline.step2.memory`).
     """
-    df_het = result.df_het
-    if df_het.ndim < 2:
-        df_het = np.broadcast_to(df_het[:, None], (B, P))
-    with np.errstate(divide="ignore"):
-        log10p_het = np.log10(
-            chdtrc(np.reshape(df_het, (B, P)), np.reshape(result.chisq_het, (B, P)))
-        )
-        log10p_hom = np.log10(chdtrc(1, np.reshape(result.chisq_hom, (B, P))))
-    return _log10p_cct(log10p_het, log10p_hom)
+    bytes_per_permutation = 8 * n_genes * (4 * n_samples + B * (3 * K + 10))
+    return min(n_permutations, max(1, available_bytes() // bytes_per_permutation))
 
 
-def block_minima(log10p_cct: np.ndarray, tested: np.ndarray, n_genes: int) -> np.ndarray:
-    """Each permuted copy's smallest CCT p-value over the block's tested pairs.
+def block_minima(
+    data: _BlockData, Y: Array, Q: Array, order: np.ndarray, chunk: int, config: Step2Config
+) -> np.ndarray:
+    """Each permutation's smallest CCT log10 p-value over one block's tested pairs.
+
+    The block's genotypes are adjusted once (`permutation_design_*`), then each chunk of
+    permuted copies is tested with the `permutation_cct_*` kernels.
 
     Args:
-        log10p_cct: CCT log10 p-values of the permuted copies (see `permuted_expression`),
-            (B, R * G).
-        tested: Pairs tested in the observed data, (B, G).
-        n_genes: Number of gene columns G.
+        data: The block's genotypes; `reported` marks the tested gene-variant pairs,
+            (B, G).
+        Y: The block's genes' expression, residualized on the covariates, (N, G).
+        Q: Orthonormal basis of the covariates, (N, C).
+        order: Sample orders of the permutations, (R, N); R a multiple of chunk.
+        chunk: Number of permutations tested at once.
+        config: Settings for this run.
 
     Returns:
         Smallest log10 p-value per gene and permutation, +inf where the block has no
         tested pair, (G, R).
     """
-    B = log10p_cct.shape[0]
-    log10p = log10p_cct.reshape(B, -1, n_genes)
-    log10p = np.where(tested[:, None, :] & ~np.isnan(log10p), log10p, np.inf)
-    return log10p.min(axis=0).T
+    G, L = data.G[:, :, :, 0], data.L[:, :, :, 0]
+    allele_G_mask, allele_H_mask = data.allele_G_mask[:, :, 0], data.allele_H_mask[:, 0]
+    if config.adjust_lanc:
+        args = (G, L, Q, allele_G_mask, allele_H_mask)
+        design = cast(tuple, run_on_devices(permutation_design_lanc, args, config.n_devices))
+    else:
+        args = (G, Q, allele_G_mask, allele_H_mask)
+        design = cast(tuple, run_on_devices(permutation_design_nolanc, args, config.n_devices))
+    kernel = permutation_cct_wald if config.test_type == TestType.WALD else permutation_cct_score
+
+    n_genes = Y.shape[1]
+    tested = jnp.tile(jnp.asarray(data.reported), (1, chunk))
+    minima = []
+    for start in range(0, len(order), chunk):
+        Y_perm = permuted_expression(Y, Q, order[start : start + chunk])
+        # run_on_devices returns whatever the kernel returns, here (B, chunk * G) p-values
+        args = (*design, Y_perm, data.N_eff[0])
+        log10p = cast(Array, run_on_devices(kernel, args, config.n_devices))
+        log10p = jnp.where(tested & ~jnp.isnan(log10p), log10p, jnp.inf).min(axis=0)
+        minima.append(np.asarray(log10p).reshape(chunk, n_genes).T)
+    return np.concatenate(minima, axis=1)
 
 
 def _log10p_beta(log10p: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:

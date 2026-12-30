@@ -170,7 +170,7 @@ Permutations = Annotated[
         min=0,
         help=(
             "Permutations for gene-level p-values (beta approximation), e.g. 1000; "
-            "0 for nominal results only. Each costs about as much as the nominal scan"
+            "0 for nominal results only"
         ),
     ),
 ]

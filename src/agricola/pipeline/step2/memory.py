@@ -82,6 +82,11 @@ def _memory_limit() -> int:
     return ram if cgroup_limit is None else min(ram, cgroup_limit)
 
 
+def available_bytes() -> int:
+    """Bytes of memory a block may use: a fraction of the memory limit."""
+    return int(_MEMORY_FRACTION * _memory_limit())
+
+
 def lanes_that_fit(n_samples: int, n_ancestries: int) -> int:
     """How many lanes (variants times phenotypes) of a block fit in the memory a block may use.
 
@@ -90,7 +95,7 @@ def lanes_that_fit(n_samples: int, n_ancestries: int) -> int:
         n_ancestries: Number of ancestries K.
     """
     lane_bytes = _BYTES_PER_ANCESTRY * n_ancestries * n_samples
-    return int(_MEMORY_FRACTION * _memory_limit() // lane_bytes)
+    return available_bytes() // lane_bytes
 
 
 def auto_block_size(n_samples: int, n_phenotypes: int, n_ancestries: int, n_devices: int) -> int:
