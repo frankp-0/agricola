@@ -6,10 +6,12 @@
 
 - cis results equal step 2's for the same genes, restricted to each gene's window, so
   cis mapping inherits step 2's tested statistics (pairing and padding change nothing).
-- Each gene's lead variant is its smallest CCT p-value, and genes with no variants in
-  their window are listed with none.
-- Permutations: each permutation's minimum (from the permutation kernels) equals the
-  lead CCT p-value of cis mapping on that permutation of the residualized expression
+- Each gene's lead variant is its smallest CCT p-value, each ancestry's own lead its
+  smallest per-ancestry p-value, and genes with no variants in their window are listed
+  with none.
+- Permutations: each permutation's minimum of the CCT and of each ancestry's test (from
+  the permutation kernels) equals the lead p-value of cis mapping on that permutation of
+  the residualized expression
   (from the step 2 kernels), for score and Wald tests with and without the
   local-ancestry adjustment, also when permutations are tested in padded chunks. The
   beta p-value's small-p asymptote continues the exact CDF, and the q-values are
@@ -110,6 +112,16 @@ def test_cis_lead_variant_is_each_genes_smallest_cct(tmp_path, toy_lanc_datasets
         genes.loc[tested, "N_VARIANTS"].tolist()
         == nominal.groupby("gene_id").size()[tested].tolist()
     )
+    # Each ancestry's own lead is its smallest per-ancestry p-value, across blocks
+    for anc in toy_lanc_datasets[0].ancestries:
+        column = f"LOG10P_{anc}"
+        tested_pairs = nominal.loc[nominal[column].notna()]
+        best = tested_pairs.loc[tested_pairs.groupby("gene_id")[column].idxmin()]
+        best = best.set_index("gene_id")
+        assert genes.loc[tested, f"LEAD_{anc}_ID"].tolist() == best.loc[tested, "ID"].tolist()
+        np.testing.assert_array_equal(
+            genes.loc[tested, f"LEAD_{anc}_LOG10P"], best.loc[tested, column]
+        )
     # A gene with no variants in its window is listed, with nothing tested
     assert genes.loc["GENE_D", "N_VARIANTS"] == 0
     assert pd.isna(genes.loc["GENE_D", "LOG10P_CCT"])
@@ -120,17 +132,19 @@ def test_cis_lead_variant_is_each_genes_smallest_cct(tmp_path, toy_lanc_datasets
 def test_permutation_minima_match_cis_on_permuted_expression(
     tmp_path, toy_lanc_datasets, monkeypatch, test_type, adjust_lanc
 ):
-    """Minima from cis with 3 permutations (the permutation kernels), against the step 2
-    kernels in cis run on each permuted copy of the expression residualized on the
-    covariates (which cis residualizes again). Chunks are patched to 2 permutations on
-    chr22 (2 genes, so one chunk is padded) and all 3 on chr20 (1 gene)."""
+    """Minima of the CCT and per-ancestry tests from cis with 3 permutations (the
+    permutation kernels), against the step 2 kernels in cis run on each permuted copy of
+    the expression residualized on the covariates (which cis residualizes again). Chunks
+    are patched to 2 permutations on chr22 (2 genes, so one chunk is padded) and all 3 on
+    chr20 (1 gene)."""
     Y, X = _inputs()
     options: dict[str, Any] = dict(window=WINDOW, test_type=test_type, B=5, adjust_lanc=adjust_lanc)
-    captured = {}
+    calls = []
 
     def capture(observed, minima):
-        captured["minima"] = minima
-        return pd.DataFrame(index=range(len(observed)))
+        calls.append(minima)
+        columns = ["LOG10P_PERM", "LOG10P_BETA", "LOG10Q"]
+        return pd.DataFrame(np.nan, index=range(len(observed)), columns=columns)
 
     monkeypatch.setattr(run, "gene_pvalues", capture)
     monkeypatch.setattr(run, "permutation_chunk", lambda R, n_genes, *_: 2 if n_genes > 1 else R)
@@ -141,8 +155,13 @@ def test_permutation_minima_match_cis_on_permuted_expression(
         for k, order in enumerate(permutation_indices(3, len(Y), seed=4)):
             cis(toy_lanc_datasets, resid[order], X, GENES, tmp_path / f"{k}", **options)
             leads = pd.read_parquet(tmp_path / f"{k}" / "genes.parquet")
-            expected = leads["LOG10P_CCT"].fillna(np.inf).to_numpy()
-            np.testing.assert_allclose(captured["minima"][:, k], expected, rtol=1e-8)
+            ancestries = toy_lanc_datasets[0].ancestries
+            # One call for the CCT, then one per ancestry
+            for minima, column in zip(
+                calls, ["LOG10P_CCT", *[f"LEAD_{anc}_LOG10P" for anc in ancestries]], strict=True
+            ):
+                expected = leads[column].fillna(np.inf).to_numpy()
+                np.testing.assert_allclose(minima[:, k], expected, rtol=1e-8)
 
 
 def test_float32_permutation_cct_matches_step2_cct():

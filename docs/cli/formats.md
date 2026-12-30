@@ -170,8 +170,9 @@ outdir/
   `gene_id`, and `TSS_DISTANCE` (variant position minus TSS).
 - `genes.parquet` has one row per gene (`gene_id`, `chrom`, `tss`), with its lead variant
   (the smallest `LOG10P_CCT`) and that variant's fields, and `N_VARIANTS`, the number of
-  variants tested. Genes with no variants in their window have `N_VARIANTS` 0 and empty
-  fields.
+  variants tested. It also has each ancestry's own lead variant, the one with the
+  smallest `LOG10P_{anc}`: `LEAD_{anc}_ID` and `LEAD_{anc}_LOG10P`. Genes with no
+  variants in their window have `N_VARIANTS` 0 and empty fields.
 
 With `--permutations`, `genes.parquet` also has gene-level p-values, computed as in
 FastQTL and tensorQTL. Each permutation shuffles the samples of every gene's expression
@@ -184,15 +185,24 @@ distribution fitted to these minima gives the p-value of the observed minimum.
 | BETA_SHAPE1, BETA_SHAPE2 | double | Shape parameters of the beta distribution fitted to the permutation minima (empty if the fit fails, which is possible with few permutations) |
 | LOG10P_BETA | double | Gene-level p-value: the observed minimum `LOG10P_CCT` under the fitted beta distribution |
 | LOG10Q | double | Storey q-value of `LOG10P_BETA` across genes, with the proportion of null genes estimated at lambda = 0.5. Genes with `LOG10Q` below log10(0.05) are eGenes at a 5% false discovery rate |
+| LOG10P_PERM_{anc}, LOG10P_BETA_{anc}, LOG10Q_{anc} | double | The same for ancestry anc's test: from each permutation's smallest `LOG10P_{anc}`, evaluated at `LEAD_{anc}_LOG10P` (see below) |
 
-#### Ancestry-specific effects at the lead variant
+#### Ancestry-specific effects
 
-The lead variant's fields in `genes.parquet` include its per-ancestry tests
-(`LOG10P_{anc}`), the het and hom tests, and the het-vs-hom test (`LOG10P_HET_VS_HOM`).
-These are nominal p-values: they do not account for the lead being chosen as the most
-significant variant, which makes them far too small for genes without an eQTL. Use them
-only among eGenes, with a multiple-testing correction across eGenes (for example
-Benjamini-Hochberg or Bonferroni over the eGenes and the tests you use). For instance, an
-eGene whose lead has a significant `LOG10P_{anc}` for one ancestry has an effect in that
-ancestry, and a significant `LOG10P_HET_VS_HOM` indicates effects that differ between
-ancestries.
+With `--permutations`, each ancestry's gene-level p-value (`LOG10P_BETA_{anc}`, and its
+q-value `LOG10Q_{anc}`) tests whether the gene has an eQTL in that ancestry anywhere in its
+window, at that ancestry's own lead variant (`LEAD_{anc}_ID`). Different ancestries'
+leads may differ, for example because LD differs between ancestries. The
+ancestry-specific genotypes come from different haplotypes, so these tests barely depend
+on effects in other ancestries. A gene with a small `LOG10Q_{anc}` in one ancestry has an
+eQTL in that ancestry. A large one is not evidence of no effect: each ancestry's test uses
+only that ancestry's haplotypes, so it has less power than the gene-level CCT test.
+
+The lead variant's own per-ancestry, het, hom and het-vs-hom p-values (`LOG10P_{anc}`,
+`LOG10P_HET`, `LOG10P_HOM`, `LOG10P_HET_VS_HOM`) are nominal: they do not account for the
+lead being chosen as the most significant variant. They are far too small for genes
+without an eQTL, and the per-ancestry tests can be too small even for eGenes when the eQTL
+is weak and the lead is a variant in LD with the causal one, so do not use them to call
+ancestry-specific effects. `LOG10P_HET_VS_HOM` among eGenes, with a correction across
+eGenes (for example Benjamini-Hochberg), indicates effects that differ between
+ancestries; for weak eQTLs it may be somewhat too small.

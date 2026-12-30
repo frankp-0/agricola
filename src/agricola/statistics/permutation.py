@@ -13,10 +13,11 @@ so the same statistics follow from GlᵀY, HlᵀY and QLᵀY alone:
 - the Wald residual sums of squares subtract the fitted parts, UᵀA⁻¹U and U_H²/HlᵀHl.
 
 The `permutation_design_*` kernels adjust each variant's genotypes once, and the
-`permutation_cct_*` kernels then test any number of outcome columns with these products.
-They compute just the het and hom tests and their Cauchy combination, in the arithmetic
-of the outcome (float32 by default), which suits permuted outcomes: their p-values are
-moderate. The results equal those of the shared-design (`*_impute`) quantitative kernels.
+`permutation_tests_*` kernels then test any number of outcome columns with these products.
+They compute the Cauchy combination of the het and hom tests and the per-ancestry tests,
+in the arithmetic of the outcome (float32 by default), which suits permuted outcomes:
+their p-values are moderate. The results equal those of the shared-design (`*_impute`)
+quantitative kernels.
 
 Kernel arguments, for one variant (K ancestries, N samples, C covariates, P columns):
 
@@ -151,10 +152,11 @@ def _log10p_cct(chisq_het: Array, df_het: Array | int, chisq_hom: Array, max_df:
     return jnp.log10(p)
 
 
-def _cct(Gl, Hl, QL, GtG_inv, HtH, G_mask, H_mask, rank_L, Y, N_eff, wald: bool) -> Array:
-    """CCT log10 p-values of one variant against each outcome column, (P,).
+def _tests(Gl, Hl, QL, GtG_inv, HtH, G_mask, H_mask, rank_L, Y, N_eff, wald: bool) -> Array:
+    """log10 p-values of one variant against each outcome column, (K + 1, P).
 
-    The first eight arguments are the fields of the variant's `PermutationDesign`.
+    Rows are the CCT and the K per-ancestry tests, NaN where a test is masked. The first
+    eight arguments are the fields of the variant's `PermutationDesign`.
     """
     U = Gl.T @ Y
     U_H = Hl @ Y
@@ -170,13 +172,18 @@ def _cct(Gl, Hl, QL, GtG_inv, HtH, G_mask, H_mask, rank_L, Y, N_eff, wald: bool)
         mse_het = mse_hom = ssr / (N_eff - rank_L)
     chisq_het = jnp.where(df_het > 0, fit_het / mse_het, jnp.nan)
     chisq_hom = jnp.where(H_mask, fit_hom / mse_hom, jnp.nan)
-    return _log10p_cct(chisq_het, df_het, chisq_hom, Gl.shape[1])
+    beta = GtG_inv @ U
+    chisq_anc = beta**2 / jnp.diagonal(GtG_inv)[:, None] / mse_het
+    chisq_anc = jnp.where(G_mask[:, None], chisq_anc, jnp.nan)
+    log10p_cct = _log10p_cct(chisq_het, df_het, chisq_hom, Gl.shape[1])
+    log10p_anc = jnp.log10(_chi2_tails(chisq_anc, 1, 1)[0])
+    return jnp.concatenate([log10p_cct[None], log10p_anc])
 
 
 # Block-wise kernels: designs for a block of B variants, (G and L with variants on axis 1),
-# and the CCT log10 p-values of each variant against each column of Y, (B, P)
+# and the log10 p-values of each variant against each column of Y, (B, K + 1, P)
 permutation_design_lanc = make_blockwise(_design_lanc, (1, 1, None, 0, 0))
 permutation_design_nolanc = make_blockwise(_design_nolanc, (1, None, 0, 0))
-_CCT_AXES = (0,) * len(PermutationDesign._fields) + (None, None)
-permutation_cct_score = make_blockwise(partial(_cct, wald=False), _CCT_AXES)
-permutation_cct_wald = make_blockwise(partial(_cct, wald=True), _CCT_AXES)
+_TEST_AXES = (0,) * len(PermutationDesign._fields) + (None, None)
+permutation_tests_score = make_blockwise(partial(_tests, wald=False), _TEST_AXES)
+permutation_tests_wald = make_blockwise(partial(_tests, wald=True), _TEST_AXES)

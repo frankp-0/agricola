@@ -9,6 +9,12 @@ permuted, re-residualized and tested against the gene's cis variants, and the sm
 CCT p-value of each permutation is kept. A beta distribution fitted to these minima gives
 the gene-level p-value of the observed minimum, and Storey's q-values across genes give
 the false discovery rate. The permutations are shared by all genes, as in tensorQTL.
+
+Each ancestry's test gets its own gene-level p-value the same way, from each
+permutation's smallest per-ancestry p-value: is there an effect in that ancestry anywhere
+in the window. The ancestry-specific genotype columns come from different haplotypes, so
+a gene's per-ancestry statistics barely depend on other ancestries' effects, and the
+permutation null (no eQTL) applies to them even when other ancestries have an effect.
 """
 
 from typing import cast
@@ -22,10 +28,10 @@ from scipy.stats import FitError, beta
 
 from ...numerical.linear_algebra import stdize
 from ...statistics.permutation import (
-    permutation_cct_score,
-    permutation_cct_wald,
     permutation_design_lanc,
     permutation_design_nolanc,
+    permutation_tests_score,
+    permutation_tests_wald,
 )
 from ...types import TestType
 from ..step2.block import _BlockData
@@ -73,17 +79,17 @@ def permutation_chunk(n_permutations: int, n_genes: int, n_samples: int, B: int,
     few dozen values per variant and column in the kernel, (B, R * G); it may use the
     memory a step 2 block may use (see `agricola.pipeline.step2.memory`).
     """
-    bytes_per_permutation = 8 * n_genes * (4 * n_samples + B * (3 * K + 10))
+    bytes_per_permutation = 8 * n_genes * (4 * n_samples + B * (5 * K + 10))
     return min(n_permutations, max(1, available_bytes() // bytes_per_permutation))
 
 
 def block_minima(
     data: _BlockData, Y: Array, Q: Array, order: np.ndarray, chunk: int, config: Step2Config
 ) -> np.ndarray:
-    """Each permutation's smallest CCT log10 p-value over one block's tested pairs.
+    """Each permutation's smallest log10 p-value of each test over one block's tested pairs.
 
     The block's genotypes are adjusted once (`permutation_design_*`), then each chunk of
-    permuted copies is tested with the `permutation_cct_*` kernels.
+    permuted copies is tested with the `permutation_tests_*` kernels.
 
     Args:
         data: The block's genotypes; `reported` marks the tested gene-variant pairs,
@@ -95,8 +101,8 @@ def block_minima(
         config: Settings for this run.
 
     Returns:
-        Smallest log10 p-value per gene and permutation, +inf where the block has no
-        tested pair, (G, R).
+        Smallest log10 p-value per gene, permutation and test (the CCT, then the K
+        ancestries), +inf where the block has no tested pair, (G, R, K + 1).
     """
     G, L = data.G[:, :, :, 0], data.L[:, :, :, 0]
     allele_G_mask, allele_H_mask = data.allele_G_mask[:, :, 0], data.allele_H_mask[:, 0]
@@ -106,18 +112,19 @@ def block_minima(
     else:
         args = (G, Q, allele_G_mask, allele_H_mask)
         design = cast(tuple, run_on_devices(permutation_design_nolanc, args, config.n_devices))
-    kernel = permutation_cct_wald if config.test_type == TestType.WALD else permutation_cct_score
+    wald = config.test_type == TestType.WALD
+    kernel = permutation_tests_wald if wald else permutation_tests_score
 
     n_genes = Y.shape[1]
-    tested = jnp.tile(jnp.asarray(data.reported), (1, chunk))
+    tested = jnp.tile(jnp.asarray(data.reported), (1, chunk))[:, None, :]
     minima = []
     for start in range(0, len(order), chunk):
         Y_perm = permuted_expression(Y, Q, order[start : start + chunk])
-        # run_on_devices returns whatever the kernel returns, here (B, chunk * G) p-values
+        # run_on_devices returns whatever the kernel returns, here (B, K + 1, chunk * G)
         args = (*design, Y_perm, data.N_eff[0])
         log10p = cast(Array, run_on_devices(kernel, args, config.n_devices))
         log10p = jnp.where(tested & ~jnp.isnan(log10p), log10p, jnp.inf).min(axis=0)
-        minima.append(np.asarray(log10p).reshape(chunk, n_genes).T)
+        minima.append(np.asarray(log10p).reshape(-1, chunk, n_genes).transpose(2, 1, 0))
     return np.concatenate(minima, axis=1)
 
 

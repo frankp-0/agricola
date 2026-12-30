@@ -101,12 +101,41 @@ def _cis_block(
     return table, paired.columns, minima
 
 
-def _lead_variants(pairs: pd.DataFrame) -> pd.DataFrame:
-    """Each gene's lead variant (smallest CCT p-value) and its number of tested variants."""
-    pairs = pairs.loc[pairs["LOG10P_CCT"].notna()]
-    leads = pairs.loc[pairs.groupby("gene_id", sort=False)["LOG10P_CCT"].idxmin()]
-    counts = pairs.groupby("gene_id", sort=False)["LOG10P_CCT"].count()
-    return leads.set_index("gene_id").assign(N_VARIANTS=counts).reset_index()
+def _smallest(pairs: pd.DataFrame, column: str) -> pd.DataFrame:
+    """Each gene's row with the smallest value of `column`, ignoring NaN, indexed by gene."""
+    pairs = pairs.loc[pairs[column].notna()]
+    return pairs.loc[pairs.groupby("gene_id", sort=False)[column].idxmin()].set_index("gene_id")
+
+
+def _ancestry_leads(pairs: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """Each gene's variant with the smallest p-value of each per-ancestry test.
+
+    Args:
+        pairs: Gene-variant pairs, with `ID`, and `LEAD_{anc}_LOG10P` or `LOG10P_{anc}`.
+        columns: The per-ancestry p-value column of each ancestry in `pairs`.
+
+    Returns:
+        `LEAD_{anc}_ID` and `LEAD_{anc}_LOG10P` for each ancestry, indexed by gene.
+    """
+    leads = []
+    for column in columns:
+        anc = column.removeprefix("LOG10P_").removeprefix("LEAD_").removesuffix("_LOG10P")
+        id_column = "ID" if column.startswith("LOG10P_") else f"LEAD_{anc}_ID"
+        best = _smallest(pairs, column)[[id_column, column]]
+        leads.append(best.set_axis([f"LEAD_{anc}_ID", f"LEAD_{anc}_LOG10P"], axis=1))
+    return pd.concat(leads, axis=1)
+
+
+def _lead_variants(pairs: pd.DataFrame, ancestries: list[str]) -> pd.DataFrame:
+    """Each gene's lead variant (smallest CCT p-value) and its number of tested variants.
+
+    Also each ancestry's own lead, the smallest per-ancestry p-value (see
+    `_ancestry_leads`).
+    """
+    leads = _smallest(pairs, "LOG10P_CCT")
+    leads["N_VARIANTS"] = pairs.groupby("gene_id", sort=False)["LOG10P_CCT"].count()
+    columns = [f"LOG10P_{anc}" for anc in ancestries]
+    return leads.join(_ancestry_leads(pairs, columns), how="outer").reset_index()
 
 
 def _cis_chromosome(
@@ -136,7 +165,8 @@ def _cis_chromosome(
 
     Returns:
         Each block's lead variant per gene (see `_lead_variants`), and with permutations,
-        each gene's smallest CCT log10 p-value per permutation, (G_chr, R).
+        each gene's smallest log10 p-value per permutation and test (see
+        `permutations.block_minima`), (G_chr, R, K + 1).
     """
     positions = [np.asarray(dataset.get_info(block)["BP"], dtype=np.int64) for block in blocks]
     tss = np.asarray(genes["tss"], dtype=np.int64)
@@ -144,7 +174,7 @@ def _cis_chromosome(
     minima, chunk = None, 1
     if order is not None:
         R = len(order)
-        minima = np.full((len(genes), R), np.inf)
+        minima = np.full((len(genes), R, len(dataset.ancestries) + 1), np.inf)
         # Test as many permutations at once as fit, in equal chunks so each compiles once;
         # the last chunk is padded with repeated permutations, which are then dropped
         N, K = null.Y.shape[0], len(dataset.ancestries)
@@ -173,7 +203,7 @@ def _cis_chromosome(
         table, columns, block_min = tested
         if len(table):
             writer.write(pa.Table.from_pandas(table, preserve_index=False))
-            leads.append(_lead_variants(table))
+            leads.append(_lead_variants(table, list(dataset.ancestries)))
         if minima is not None and block_min is not None:
             np.minimum.at(minima, columns, block_min[:, : minima.shape[1]])
     return leads, minima
@@ -205,8 +235,10 @@ def cis(
     Writes `outdir/nominal/part-*.parquet`, one row per tested gene-variant pair with the
     step 2 statistics and `TSS_DISTANCE`, and `outdir/genes.parquet`, each gene's lead
     variant (smallest `LOG10P_CCT`) with its number of tested variants (`N_VARIANTS`).
-    With permutations, the gene table also has the gene-level p-values (see
-    `permutations.gene_pvalues`).
+    Each gene also gets each ancestry's own lead variant (smallest per-ancestry p-value),
+    `LEAD_{anc}_ID` and `LEAD_{anc}_LOG10P`. With permutations, the gene table also has
+    the gene-level p-values of the CCT and, with the suffix `_{anc}`, of each ancestry's
+    test (see `permutations.gene_pvalues`).
 
     Args:
         datasets: Genotype and local-ancestry datasets, one per PLINK2 fileset.
@@ -258,7 +290,8 @@ def cis(
         B = auto_block_size(N, per_variant, len(datasets[0].ancestries), n_devices)
     n_devices = min(n_devices, B)
     order = permutation_indices(permutations, N, seed) if permutations else None
-    minima = np.full((len(genes), permutations), np.inf)
+    ancestries = list(datasets[0].ancestries)
+    minima = np.full((len(genes), permutations, len(ancestries) + 1), np.inf)
 
     config = Step2Config(
         trait_type=TraitType.QT,
@@ -312,8 +345,14 @@ def cis(
 
     gene_table = _gene_table(genes, leads)
     if permutations:
-        observed = gene_table.reindex(columns=["LOG10P_CCT"]).iloc[:, 0].to_numpy(np.float64)
-        gene_table = pd.concat([gene_table, gene_pvalues(observed, minima)], axis=1)
+        observed_columns = ["LOG10P_CCT", *[f"LEAD_{anc}_LOG10P" for anc in ancestries]]
+        observed = gene_table.reindex(columns=observed_columns).to_numpy(np.float64)
+        parts: list[pd.DataFrame] = [gene_table, gene_pvalues(observed[:, 0], minima[:, :, 0])]
+        for k, anc in enumerate(ancestries, start=1):
+            pvalues = gene_pvalues(observed[:, k], minima[:, :, k])
+            columns = ["LOG10P_PERM", "LOG10P_BETA", "LOG10Q"]
+            parts.append(pd.DataFrame(pvalues[columns]).add_suffix(f"_{anc}"))
+        gene_table = pd.concat(parts, axis=1)
     gene_table.to_parquet(outdir_path / "genes.parquet", index=False)
     elapsed = str(timedelta(seconds=int(time.perf_counter() - time_start)))
     logger.info("cis mapping completed in: %s", elapsed)
@@ -325,9 +364,11 @@ def _gene_table(genes: pd.DataFrame, block_leads: list[pd.DataFrame]) -> pd.Data
     if not block_leads:
         return genes[columns].assign(N_VARIANTS=0)
     leads = pd.concat(block_leads, ignore_index=True)
-    counts = leads.groupby("gene_id", sort=False)["N_VARIANTS"].sum()
-    best = leads.loc[leads.groupby("gene_id", sort=False)["LOG10P_CCT"].idxmin()]
-    best = best.drop(columns="N_VARIANTS").set_index("gene_id").join(counts)
+    ancestry = [c for c in leads.columns if c.startswith("LEAD_")]
+    counts = pd.Series(leads.groupby("gene_id", sort=False)["N_VARIANTS"].sum())
+    best = _smallest(leads, "LOG10P_CCT").drop(columns=["N_VARIANTS", *ancestry]).join(counts)
+    lead_columns = [c for c in ancestry if c.endswith("_LOG10P")]
+    best = best.join(_ancestry_leads(leads, lead_columns), how="outer")
     table = genes[columns].set_index("gene_id").join(best, how="left").reset_index()
     table["N_VARIANTS"] = table["N_VARIANTS"].fillna(0).astype(np.int64)
     return table
