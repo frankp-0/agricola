@@ -18,6 +18,8 @@
   Storey's (pi0 times Benjamini-Hochberg). The empirical p-value counts permutations
   at least as extreme. The permutation kernels' float32 CCT matches
   step 2's, including at p = 1, and its closed-form chi-square tails match scipy.
+- Independent signals: the forward-backward selection on scripted scans, and a rescan
+  conditioned on a variant equals cis of that gene with the variant as a covariate.
 - Input validation: a table of invalid inputs and the expected error.
 """
 
@@ -31,7 +33,8 @@ import pytest
 from scipy.stats import chi2, false_discovery_control
 
 from agricola import step2
-from agricola.pipeline.cis import cis, run
+from agricola.io.genotypes import condition_dosages
+from agricola.pipeline.cis import cis, independent, run
 from agricola.pipeline.cis.permutations import (
     _log10p_beta,
     _log10q_storey,
@@ -206,6 +209,8 @@ def test_beta_pvalue_asymptote_continues_the_exact_cdf():
 
 
 def test_storey_qvalues_are_pi0_times_benjamini_hochberg():
+    """Storey's q-values are pi0 times Benjamini-Hochberg, and plain Benjamini-Hochberg
+    when no p-value exceeds lambda (pi0 would be 0)."""
     rng = np.random.default_rng(5)
     p = np.concatenate([rng.uniform(size=80), rng.uniform(0, 1e-4, size=20), [np.nan]])
     pi0 = np.mean(p[:-1] > 0.5) / 0.5
@@ -213,6 +218,68 @@ def test_storey_qvalues_are_pi0_times_benjamini_hochberg():
     log10q = _log10q_storey(np.log10(p))
     np.testing.assert_allclose(log10q[:-1], expected, rtol=1e-12)
     assert np.isnan(log10q[-1])
+    # With no p-value above lambda = 0.5, pi0 would be 0: Benjamini-Hochberg instead
+    small = rng.uniform(0, 0.4, size=10)
+    expected = np.log10(false_discovery_control(small))
+    np.testing.assert_allclose(_log10q_storey(np.log10(small)), expected, rtol=1e-12)
+
+
+def test_signals_forward_selection_then_backward_elimination():
+    """Scans are scripted by the conditioning set: the forward pass adds B and stops at C,
+    which fails; the backward pass reports each scan's lead (B for A's slot, A2 for B's)
+    and drops a signal that no longer passes. A gene whose first rescan fails keeps its
+    lead only."""
+    row = lambda variant, log10p: pd.Series({"ID": variant, "LOG10P_BETA": log10p})  # noqa: E731
+    scripted = {
+        ("A",): row("B", -5.0),
+        ("A", "B"): row("C", -1.0),
+        ("B",): row("A2", -4.0),
+        ("A",) * 2: None,
+    }
+    calls = []
+
+    def scan(conditioning):
+        calls.append(tuple(conditioning))
+        return scripted[tuple(conditioning)]
+
+    signals = independent._signals(scan, row("A", -10.0), threshold=-3.0)
+    assert [r["ID"] for r in signals] == ["A2", "B"]
+    assert calls == [("A",), ("A", "B"), ("B",), ("A",)]
+
+    scripted[("B",)] = row("A2", -2.0)  # no longer passes without A
+    assert [r["ID"] for r in independent._signals(scan, row("A", -10.0), -3.0)] == ["B"]
+    assert [
+        r["ID"] for r in independent._signals(lambda c: row("B", -1.0), row("A", -10.0), -3.0)
+    ] == ["A"]
+
+
+def test_rescan_equals_cis_with_the_variant_as_a_covariate(
+    tmp_path, toy_lanc_datasets, monkeypatch
+):
+    """A rescan of GENE_A conditioned on one variant gives the same lead and gene-level
+    p-values as cis of GENE_A alone with that variant's dosage among the covariates, with
+    the same permutations, in float64."""
+    variant = "22:26944547:A:C"
+    Y, X = _inputs()
+    rescans = {}
+
+    def one_rescan(scan, lead, threshold):
+        rescans[lead["gene_id"]] = scan([variant])
+        return []
+
+    monkeypatch.setattr(independent, "_signals", one_rescan)
+    options: dict[str, Any] = dict(window=WINDOW, B=5, permutations=50, seed=3)
+    with jax.enable_x64(True):
+        cis(toy_lanc_datasets, Y, X, GENES, tmp_path / "all", independent=True, fdr=1.0, **options)
+        X_cond = np.column_stack([X, condition_dosages(toy_lanc_datasets, [variant])])
+        cis(toy_lanc_datasets, Y[:, :1], X_cond, GENES.iloc[:1], tmp_path / "ref", **options)
+    reference = pd.read_parquet(tmp_path / "ref" / "genes.parquet").iloc[0]
+    rescan = rescans["GENE_A"]
+    assert rescan["ID"] == reference["ID"]
+    columns = [c for c in reference.index if c.startswith(("LOG10P_CCT", "LOG10P_BETA"))]
+    np.testing.assert_allclose(
+        rescan[columns].astype(float), reference[columns].astype(float), rtol=1e-8
+    )
 
 
 CIS_INVALID_INPUTS = {
@@ -224,6 +291,8 @@ CIS_INVALID_INPUTS = {
         "must be unique",
     ),
     "negative window": ({"window": -1}, ValueError, "non-negative"),
+    "independent without permutations": ({"independent": True}, ValueError, "requires"),
+    "fdr above 1": ({"fdr": 1.5}, ValueError, "fdr"),
     "negative permutations": ({"permutations": -1}, ValueError, "permutations"),
     "too few genes for Y": ({"genes": GENES.iloc[:2]}, ValueError, "phenotype has length"),
 }

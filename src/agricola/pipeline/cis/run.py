@@ -42,6 +42,7 @@ from ..step2.devices import run_on_devices
 from ..step2.memory import auto_block_size
 from ..step2.null_model import _blocks_by_chromosome, _null_model, _NullModel
 from ..writer import ParquetRotatingWriter
+from .independent import Chromosome, Context, independent_signals
 from .pairing import _block_genes, _genes_per_variant, _max_block_genes
 from .permutations import block_minima, gene_pvalues, permutation_chunk, permutation_indices
 
@@ -147,7 +148,7 @@ def _lead_variants(pairs: pd.DataFrame, ancestries: list[str]) -> pd.DataFrame:
 
 def _cis_chromosome(
     dataset: LancData,
-    writer: ParquetRotatingWriter,
+    writer: ParquetRotatingWriter | None,
     null: _NullModel,
     genes: pd.DataFrame,
     blocks: list[np.ndarray],
@@ -160,7 +161,7 @@ def _cis_chromosome(
 
     Args:
         dataset: Genotype and local-ancestry dataset.
-        writer: Writer for the nominal results.
+        writer: Writer for the nominal results, or None to not write them.
         null: Null model for the chromosome's genes: expression, (N, G_chr), and the
             covariate basis, (N, C, 1).
         genes: The chromosome's genes (`gene_id`, `tss`), in the column order of null.Y.
@@ -209,7 +210,8 @@ def _cis_chromosome(
             continue
         table, columns, block_min = tested
         if len(table):
-            writer.write(pa.Table.from_pandas(table, preserve_index=False))
+            if writer is not None:
+                writer.write(pa.Table.from_pandas(table, preserve_index=False))
             leads.append(_lead_variants(table, list(dataset.ancestries)))
         if minima is not None and block_min is not None:
             np.minimum.at(minima, columns, block_min[:, : minima.shape[1]])
@@ -236,6 +238,8 @@ def cis(
     devices: int | None = None,
     permutations: int = 0,
     seed: int = 100,
+    independent: bool = False,
+    fdr: float = 0.05,
 ) -> None:
     """Map cis-eQTLs: test each gene against the variants within its window.
 
@@ -271,6 +275,10 @@ def cis(
             all of them.
         permutations: Number of permutations for the gene-level p-values, or 0 for none.
         seed: Random seed for the permutations.
+        independent: Also find each eGene's independent signals by stepwise
+            conditioning (see `independent.py`), written to `outdir/independent.parquet`.
+            Requires permutations.
+        fdr: False discovery rate defining eGenes for `independent`.
     """
     min_ac_g = min_ac if min_ac_g is None else min_ac_g
     min_ac_h = min_ac if min_ac_h is None else min_ac_h
@@ -281,6 +289,10 @@ def cis(
 
     if not isinstance(permutations, int) or permutations < 0:
         raise ValueError(f"permutations must be a non-negative integer, got {permutations}")
+    if independent and permutations == 0:
+        raise ValueError("independent requires permutations")
+    if not 0 < fdr <= 1:
+        raise ValueError(f"fdr must be in (0, 1], got {fdr}")
     Y, X, genes, idx_sample, test_type_enum = validate_cis_inputs(
         datasets, Y, X, genes, window, B, idx_sample, variants, test_type, min_ac_g, min_ac_h
     )
@@ -320,11 +332,18 @@ def cis(
     outdir_path.mkdir(parents=True, exist_ok=False)
 
     leads = []
+    chromosomes: dict[str, Chromosome] = {}
     time_start = time.perf_counter()
     with ParquetRotatingWriter(outdir_path / "nominal", partition_phenotype=False) as writer:
         for dataset in datasets:
             logger.info("Mapping cis-eQTLs in: %s", dataset.plink_prefix + ".pgen")
             blocks_by_chromosome = _blocks_by_chromosome(dataset, config)
+            if independent:
+                for chrom_name, blocks in blocks_by_chromosome.items():
+                    bp = [np.asarray(dataset.get_info(b)["BP"], dtype=np.int64) for b in blocks]
+                    first = np.array([p[0] for p in bp])
+                    last = np.array([p[-1] for p in bp])
+                    chromosomes[chrom_name] = Chromosome(dataset, blocks, first, last)
             n_blocks = sum(len(blocks) for blocks in blocks_by_chromosome.values())
             with ProgressReporter(n_blocks, "block", logger) as pbar:
                 for chrom_name, blocks in blocks_by_chromosome.items():
@@ -352,17 +371,36 @@ def cis(
 
     gene_table = _gene_table(genes, leads)
     if permutations:
-        observed_columns = ["LOG10P_CCT", *[f"LEAD_{anc}_LOG10P" for anc in ancestries]]
-        observed = gene_table.reindex(columns=observed_columns).to_numpy(np.float64)
-        parts: list[pd.DataFrame] = [gene_table, gene_pvalues(observed[:, 0], minima[:, :, 0])]
-        for k, anc in enumerate(ancestries, start=1):
-            pvalues = gene_pvalues(observed[:, k], minima[:, :, k])
-            columns = ["LOG10P_PERM", "LOG10P_BETA", "LOG10Q"]
-            parts.append(pd.DataFrame(pvalues[columns]).add_suffix(f"_{anc}"))
-        gene_table = pd.concat(parts, axis=1)
+        gene_table = _with_gene_pvalues(gene_table, minima, ancestries)
     gene_table.to_parquet(outdir_path / "genes.parquet", index=False)
+    if independent and order is not None:
+        logger.info("Finding independent signals of the eGenes at FDR %g", fdr)
+        context = Context(datasets, chromosomes, Y, X, genes, window, idx_sample, config, order)
+        signals = independent_signals(context, gene_table, fdr)
+        signals.to_parquet(outdir_path / "independent.parquet", index=False)
     elapsed = str(timedelta(seconds=int(time.perf_counter() - time_start)))
     logger.info("cis mapping completed in: %s", elapsed)
+
+
+def _with_gene_pvalues(
+    gene_table: pd.DataFrame, minima: np.ndarray, ancestries: list[str]
+) -> pd.DataFrame:
+    """The gene table with the gene-level p-values of the CCT and each ancestry's test.
+
+    Args:
+        gene_table: One row per gene (see `_gene_table`).
+        minima: Each permutation's smallest log10 p-value per gene and test, the CCT
+            then each ancestry, (G, R, K + 1).
+        ancestries: Ancestry names, (K,).
+    """
+    observed_columns = ["LOG10P_CCT", *[f"LEAD_{anc}_LOG10P" for anc in ancestries]]
+    observed = gene_table.reindex(columns=observed_columns).to_numpy(np.float64)
+    parts: list[pd.DataFrame] = [gene_table, gene_pvalues(observed[:, 0], minima[:, :, 0])]
+    for k, anc in enumerate(ancestries, start=1):
+        pvalues = gene_pvalues(observed[:, k], minima[:, :, k])
+        columns = ["LOG10P_PERM", "LOG10P_BETA", "LOG10Q"]
+        parts.append(pd.DataFrame(pvalues[columns]).add_suffix(f"_{anc}"))
+    return pd.concat(parts, axis=1)
 
 
 def _gene_table(genes: pd.DataFrame, block_leads: list[pd.DataFrame]) -> pd.DataFrame:

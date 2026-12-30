@@ -366,6 +366,44 @@ def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
     assert len(conditioned) and conditioned.isna().all()
 
 
+def test_cis_independent_writes_signals(toy_cli_files, tmp_path):
+    """--independent and --fdr reach cis: with no eGenes at a tiny FDR, the signals table
+    is written with its key columns and no rows."""
+    genes = pd.DataFrame({"#chr": ["22"], "start": [29_999_999], "end": [30_000_000]})
+    expression = pd.DataFrame(
+        np.random.default_rng(1).normal(size=(1, 20)),
+        columns=[f"Sample_{i + 1}" for i in range(20)],
+    )
+    bed = pd.concat([genes.assign(gene_id="GENE_A"), expression], axis=1)
+    bed.to_csv(tmp_path / "expression.bed", sep="\t", index=False)
+    result = runner.invoke(
+        app,
+        [
+            "cis",
+            "--plink-list",
+            toy_cli_files["plink_list"],
+            "--lanc-list",
+            toy_cli_files["lanc_list"],
+            "--expression",
+            str(tmp_path / "expression.bed"),
+            "--outdir",
+            str(tmp_path / "out"),
+            "--cis-window",
+            "8000000",
+            "--min-ac",
+            "1",
+            "--permutations",
+            "20",
+            "--independent",
+            "--fdr",
+            "1e-12",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+    signals = pd.read_parquet(tmp_path / "out" / "independent.parquet")
+    assert list(signals.columns) == ["gene_id", "RANK"] and signals.empty
+
+
 def test_load_samples_filters_in_psam_order(tmp_path):
     samples_file = tmp_path / "keep.txt"
     samples_file.write_text("Sample_5\nSample_2\nnot_in_psam\n")

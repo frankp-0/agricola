@@ -183,6 +183,18 @@ Permutations = Annotated[
         ),
     ),
 ]
+Independent = Annotated[
+    bool,
+    typer.Option(
+        help=(
+            "Also find each eGene's independent signals by stepwise conditioning, as in "
+            "tensorQTL, written to independent.parquet. Requires --permutations"
+        )
+    ),
+]
+Fdr = Annotated[
+    float, typer.Option(min=0, max=1, help="False discovery rate defining eGenes for --independent")
+]
 MinAc = Annotated[
     int,
     typer.Option(

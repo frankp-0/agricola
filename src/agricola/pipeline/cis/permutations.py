@@ -144,8 +144,10 @@ def _log10q_storey(log10p: np.ndarray) -> np.ndarray:
     """Storey's q-values in log10 space, with pi0 estimated at lambda = 0.5.
 
     q_i = pi0 * min over p_j >= p_i of (m * p_j / rank_j), the Benjamini-Hochberg
-    adjustment scaled by the estimated proportion of null genes pi0. NaN p-values are
-    left out and stay NaN.
+    adjustment scaled by the estimated proportion of null genes pi0. When no p-value
+    exceeds lambda, the estimate is 0, which would make every q-value 0; pi0 is then 1
+    (Benjamini-Hochberg), as R's qvalue refuses such data. NaN p-values are left out and
+    stay NaN.
     """
     log10q = np.full(log10p.shape, np.nan)
     tested = ~np.isnan(log10p)
@@ -153,11 +155,12 @@ def _log10q_storey(log10p: np.ndarray) -> np.ndarray:
     if m == 0:
         return log10q
     pi0 = min(1.0, np.sum(log10p[tested] > np.log10(_STOREY_LAMBDA)) / (m * (1 - _STOREY_LAMBDA)))
+    pi0 = pi0 if pi0 > 0 else 1.0
     order = np.argsort(log10p[tested])
     ranked = log10p[tested][order] + np.log10(m) - np.log10(np.arange(1, m + 1))
     ranked = np.minimum.accumulate(ranked[::-1])[::-1]
     q = np.empty(m)
-    q[order] = np.minimum(ranked + np.log10(max(pi0, np.finfo(float).tiny)), 0.0)
+    q[order] = np.minimum(ranked + np.log10(pi0), 0.0)
     log10q[tested] = q
     return log10q
 

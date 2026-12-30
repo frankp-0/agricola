@@ -161,6 +161,7 @@ The parquet files have the following schema:
 ```
 outdir/
 ├── genes.parquet
+├── independent.parquet   (with --independent)
 ├── nominal/
 │   ├── _SUCCESS
 │   ├── part-0_000000.parquet
@@ -184,8 +185,22 @@ distribution fitted to these minima gives the p-value of the observed minimum.
 | LOG10P_PERM | double | Empirical p-value: (1 + permutations with a minimum at least as small) / (1 + permutations) |
 | BETA_SHAPE1, BETA_SHAPE2 | double | Shape parameters of the beta distribution fitted to the permutation minima (empty if the fit fails, which is possible with few permutations) |
 | LOG10P_BETA | double | Gene-level p-value: the observed minimum `LOG10P_CCT` under the fitted beta distribution |
-| LOG10Q | double | Storey q-value of `LOG10P_BETA` across genes, with the proportion of null genes estimated at lambda = 0.5. Genes with `LOG10Q` below log10(0.05) are eGenes at a 5% false discovery rate |
+| LOG10Q | double | Storey q-value of `LOG10P_BETA` across genes, with the proportion of null genes estimated at lambda = 0.5 (Benjamini-Hochberg if no gene has a p-value above 0.5). Genes with `LOG10Q` at most log10(0.05) are eGenes at a 5% false discovery rate |
 | LOG10P_PERM_{anc}, LOG10P_BETA_{anc}, LOG10Q_{anc} | double | The same for ancestry anc's test: from each permutation's smallest `LOG10P_{anc}`, evaluated at `LEAD_{anc}_LOG10P` (see below) |
+
+#### Independent signals
+
+With `--independent`, `cis` also writes `independent.parquet`, each eGene's independent
+signals, found as in tensorQTL's `cis_independent`. eGenes are the genes with a q-value
+at most `--fdr`, and the threshold is the largest gene-level p-value (`LOG10P_BETA`)
+among them. Starting from each eGene's lead variant, the window is rescanned conditioning
+on the variants selected so far (their dosages added to the covariates, with new
+permutations), and the new lead is added while its gene-level p-value passes the
+threshold. With more than one variant selected, each is then rescanned conditioning on
+all the others and kept if that scan's lead still passes. Each row is one signal: the
+gene, its `RANK` (order of selection), and the fields of `genes.parquet` for the lead
+variant of the scan conditioned on the gene's other signals (q-values are left out, as
+each scan has one gene).
 
 #### Ancestry-specific effects
 

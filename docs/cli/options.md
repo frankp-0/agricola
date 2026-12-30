@@ -169,6 +169,8 @@ column per sample and no missing values, so all genes share each variant's desig
 | `--cis-window` | INTEGER | optional | Test variants within this many base pairs of each gene's TSS [default: 1000000] |
 | `--permutations` | INTEGER | optional | Permutations for gene-level p-values, e.g. 1000; 0 for nominal results only [default: 0] |
 | `--seed` | INTEGER | optional | Random seed for the permutations [default: 100] |
+| `--independent` | | optional | Also find each eGene's independent signals by stepwise conditioning, as in tensorQTL (see [File Formats](formats.md#independent-signals)). Requires `--permutations` [default: `--no-independent`] |
+| `--fdr` | FLOAT | optional | False discovery rate defining eGenes for `--independent` [default: 0.05] |
 | `--block-size` | INTEGER | optional | Number of variants per block [default: the largest that fits in memory, up to 1000] |
 | `--min-ac`, `--min-ac-g`, `--min-ac-h` | INTEGER | optional | Minimum allele counts, as for `step2` [default: 50] |
 | `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |
