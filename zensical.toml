@@ -29,6 +29,7 @@ nav = [
   { "Overview" = "overview.md" },
   { "Command-Line Interface" = [
     "cli/cli.md",
+    "cli/eqtl.md",
     "cli/formats.md",
     "cli/options.md",
   ] },
