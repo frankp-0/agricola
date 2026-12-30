@@ -9,6 +9,8 @@ test_statistics.py. This file covers:
 
 - Input validation: a table of invalid inputs and the expected error.
 - Splitting blocks across devices, and the block size, change results only by rounding.
+- A variant explained by the covariates (one conditioned on) gets no hom test, in every
+  kernel.
 - The automatic block size fits half the memory limit, including a job's cgroup limit.
 - Missing genotype calls are imputed from their haplotype's ancestry.
 - Behaviors behind fixed bugs: allele-count filters, the selection for the binary
@@ -31,7 +33,7 @@ import pytest
 from jax.scipy.special import expit
 
 from agricola import step2
-from agricola.io.genotypes import deconvolve
+from agricola.io.genotypes import condition_dosages, deconvolve
 from agricola.pipeline.step2.block import _log10p_cct, _prep_block
 from agricola.pipeline.writer import SUCCESS_MARKER, ParquetRotatingWriter
 
@@ -148,6 +150,39 @@ def test_step2_results_do_not_depend_on_block_size_or_device_count(
         np.testing.assert_allclose(
             reference[numbers], other[numbers], rtol=1e-10, atol=1e-12, equal_nan=True
         )
+
+
+@pytest.mark.parametrize("adjust_lanc", [True, False])
+@pytest.mark.parametrize("test_type", ["score", "wald"])
+@pytest.mark.parametrize("trait_type", ["qt", "bt"])
+def test_variant_explained_by_covariates_has_no_hom_test(
+    tmp_path, toy_lanc_datasets, trait_type, test_type, adjust_lanc
+):
+    """With a variant's dosage among the covariates (conditioning on it), its homogeneous
+    column is collinear with them, so its hom test is NaN rather than a test of rounding
+    noise. In float32, where that noise is largest."""
+    variant = "22:17559085:A:G"
+    Y, X, step1_predictions = _step2_inputs()
+    if trait_type == "bt":
+        Y = jnp.round(expit(Y))
+    X = np.column_stack([X, condition_dosages(toy_lanc_datasets, [variant])])
+    step2(
+        toy_lanc_datasets,
+        Y,
+        X,
+        step1_predictions,
+        tmp_path,
+        ["0", "1", "2"],
+        trait_type,
+        test_type,
+        min_ac=1,
+        adjust_lanc=adjust_lanc,
+        partition_phenotype=False,
+    )
+    results = pd.read_parquet(tmp_path)
+    assert (results["ID"] == variant).sum() == 3
+    assert results.loc[results["ID"] == variant, "LOG10P_HOM"].isna().all()
+    assert results.loc[results["ID"] != variant, "LOG10P_HOM"].notna().any()
 
 
 @pytest.mark.parametrize(

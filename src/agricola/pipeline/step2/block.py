@@ -17,12 +17,13 @@ from typing import NamedTuple
 import jax.numpy as jnp
 import numpy as np
 import pyarrow as pa
-from jax import jit
+from jax import jit, vmap
 from jaxtyping import Array, ArrayLike
 from lanctools import LancData
 from scipy.stats import chi2
 
 from ...io.genotypes import get_geno_lanc_deconv
+from ...numerical.rank import project_out, retains_variation
 from ...statistics.binary import (
     bt_score_lanc,
     bt_score_lanc_no_diff,
@@ -185,6 +186,52 @@ def _load_block(
         allele_G_mask=allele_G_mask,
         allele_H_mask=allele_H_mask,
         reported=reported,
+    )
+
+
+@jit
+def _explained_by_covariates(G: Array, M: Array, Q: Array) -> tuple[Array, Array]:
+    """Which genotype columns keep independent variation after projecting out covariates.
+
+    A genotype column can lie in the span of the covariates, for example the dosage of a
+    variant conditioned on. Its residual in the kernels is then rounding noise, not zero,
+    so it must be found here, by the rule in `agricola.numerical.rank` (against each
+    column's norm before the projection, over each phenotype's observed samples).
+
+    Args:
+        G: Ancestry-specific genotypes, centered over observed samples, (N, B, K, P).
+        M: Observed-sample mask, (N, P).
+        Q: Orthonormal basis of each phenotype's covariates, (N, C, P).
+
+    Returns:
+        For the ancestry-specific columns, (B, K, P), and the homogeneous column, (B, P),
+        whether they keep independent variation.
+    """
+    N, B, K, P = G.shape
+    X = jnp.concatenate([G, G.sum(axis=2, keepdims=True)], axis=2) * M[:, None, None, :]
+    X = X.reshape(N, B * (K + 1), P)
+    residual = vmap(project_out, in_axes=(2, 2), out_axes=2)(X, Q)
+    keep = retains_variation(jnp.sum(residual**2, axis=0), jnp.sum(X**2, axis=0))
+    keep = keep.reshape(B, K + 1, P)
+    return keep[:, :K], keep[:, K]
+
+
+def _mask_explained_by_covariates(data: _BlockData, Q: Array) -> _BlockData:
+    """Mask the genotype columns the covariates explain, through the allele masks.
+
+    The kernels zero masked columns and report NaN for their tests, so a conditioned
+    variant's homogeneous test, for example, is NaN rather than a test of rounding noise.
+
+    Args:
+        data: The block's genotypes.
+        Q: Orthonormal basis of each phenotype's covariates, (N, C, P), or of the shared
+            covariates, (N, C, 1). When all phenotypes share the design, the first
+            phenotype's basis is used, as in the kernels.
+    """
+    Q = Q[:, :, : data.G.shape[3]]
+    keep_G, keep_H = _explained_by_covariates(data.G, data.M, Q)
+    return data._replace(
+        allele_G_mask=data.allele_G_mask & keep_G, allele_H_mask=data.allele_H_mask & keep_H
     )
 
 

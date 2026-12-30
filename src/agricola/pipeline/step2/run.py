@@ -28,7 +28,14 @@ from ...types import TestType, TraitType
 from ...validation.step2 import validate_step2_inputs
 from ..progress import ProgressReporter
 from ..writer import ParquetRotatingWriter
-from .block import _block_results, _dump_test_func_call, _kernel_call, _load_block, _results_table
+from .block import (
+    _block_results,
+    _dump_test_func_call,
+    _kernel_call,
+    _load_block,
+    _mask_explained_by_covariates,
+    _results_table,
+)
 from .config import Step2Config
 from .devices import run_on_devices
 from .het_vs_hom import _het_vs_hom
@@ -66,6 +73,7 @@ def _step2_block(
     """
     P = null.Y.shape[1]
     data = _load_block(dataset, block, idx_sample, M, P, config)
+    data = _mask_explained_by_covariates(data, null.Q)
     kernel, kernel_args = _kernel_call(data, null, config)
     if debug_dump_path is not None:
         _dump_test_func_call(debug_dump_path, kernel, kernel_args, block, config)

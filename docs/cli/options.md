@@ -49,6 +49,7 @@ These are the non-global options for `step1`:
 | `--output` | TEXT | required | Step 1 predictions will be serialized and written to prefix.pkl |
 | `--level0-dir` | TEXT | optional | Directory to save level 0 predictions to (a temporary folder if omitted) |
 | `--variant-file` | TEXT | optional | File with variants to include, one per line |
+| `--condition-list` | TEXT | optional | File with variant IDs to condition on, one per line: their dosages are added to the covariates of the association tests (see Step 2 Options) |
 | `--h2-prior` | TEXT | optional | SNP heritability priors, comma-separated [default: 0.01,0.255,0.5,0.745,0.99] |
 | `--block-size` | INTEGER | optional | Number of variants per block [default: 1000] |
 | `--seed` | INTEGER | optional | Random seed [default: 100] |
@@ -68,6 +69,7 @@ These are the non-global options for `step2`:
 | `--overwrite` | | optional | If true, any existing folders and files in `--outdir` are deleted. If false, `--outdir` must not already exist [default: `--no-overwrite`] |
 | `--step1-prefix` | TEXT | optional | Read step 1 predictions from `{prefix}.pkl`. If not provided, agricola does not condition on whole-genome predictions |
 | `--variant-file` | TEXT | optional | File with variants to include, one per line |
+| `--condition-list` | TEXT | optional | File with variant IDs to condition on, one per line: their dosages are added to the covariates of the association tests (see Step 2 Options) |
 | `--chrom` | TEXT | optional | Specify a single chromosome for step 2 |
 | `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |
 | `--adjust-lanc` | | optional | Either `--adjust-lanc` or `--no-adjust-lanc` [default: `--adjust-lanc`] |
@@ -124,6 +126,15 @@ These are the non-global options for `step2`:
     each device has enough work, so this keeps large cohorts within memory without
     costing speed.
 
+!!! info
+
+    `--condition-list` conditions the tests on the listed variants, as regenie's option
+    of the same name does: each variant's dosage (missing calls replaced by the mean)
+    becomes a covariate of step 2 or cis, not of step 1. The variants may be on any of
+    the input files. A conditioning variant's own homogeneous test is then empty, but its
+    heterogeneous test remains: conditioning on the dosage removes a shared effect, not
+    differences between ancestries.
+
 !!! warning
 
     Plink2 and .lanc files must match, meaning you must
@@ -153,6 +164,7 @@ column per sample and no missing values, so all genes share each variant's desig
 | `--catcovar`, `--catcovar-list` | TEXT | optional | Categorical covariates, as for `step2` |
 | `--samples-file` | TEXT | optional | Samples file |
 | `--variant-file` | TEXT | optional | File with variants to include, one per line |
+| `--condition-list` | TEXT | optional | File with variant IDs to condition on, one per line: their dosages are added to the covariates of the association tests (see Step 2 Options) |
 | `--chrom` | TEXT | optional | Test only this chromosome |
 | `--cis-window` | INTEGER | optional | Test variants within this many base pairs of each gene's TSS [default: 1000000] |
 | `--permutations` | INTEGER | optional | Permutations for gene-level p-values, e.g. 1000; 0 for nominal results only [default: 0] |
@@ -178,6 +190,7 @@ These are the non-global options for `all-steps`
 | `--overwrite` | | optional | If true, any existing folders and files in `--outdir` are deleted. If false, `--outdir` must not already exist [default: `--no-overwrite`] |
 | `--variant-file1` | TEXT | optional | File with variants to include for step 0/1, one per line |
 | `--variant-file2` | TEXT | optional | File with variants to include for step 2, one per line |
+| `--condition-list` | TEXT | optional | File with variant IDs to condition on, one per line: their dosages are added to the covariates of the association tests (see Step 2 Options) |
 | `--level0-dir` | TEXT | optional | Directory to save level 0 predictions to (a temporary folder if omitted) |
 | `--chrom` | TEXT | optional | Specify a single chromosome for step 2 |
 | `--h2-prior` | TEXT | optional | SNP heritability priors, comma-separated [default: 0.01,0.255,0.5,0.745,0.99] |

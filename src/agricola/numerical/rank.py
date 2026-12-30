@@ -70,7 +70,9 @@ Where the rule is applied
    homogeneous design).
 2. `retains_variation`, with residuals from `project_out`: whether a column keeps
    independent variation after projecting out a fixed basis. Used for genotypes after
-   adjusting for local ancestry.
+   adjusting for local ancestry, and in step 2 for each block's genotypes against the
+   covariates (a variant is among them when it is conditioned on; failing columns are
+   masked through the allele masks, see `_mask_explained_by_covariates`).
 3. Exact-zero checks, `sum(x**2) > 0`, in the kernels without local-ancestry
    adjustment. These only ask whether a genotype column varies at all among the
    observed samples. They are exact because a column with no variation there is

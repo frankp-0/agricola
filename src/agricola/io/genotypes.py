@@ -109,3 +109,45 @@ def get_geno_lanc_deconv(
     if idx_sample is not None:
         geno, lanc = geno[idx_sample], lanc[idx_sample]
     return deconvolve(geno, lanc, len(dataset.ancestries))
+
+
+def condition_dosages(
+    datasets: list[LancData], variants: list[str], idx_sample: NDArray[np.uint32] | None = None
+) -> np.ndarray:
+    """Dosages of the variants to condition on, to add to the covariates.
+
+    Args:
+        datasets: Genotype and local-ancestry datasets to look the variants up in.
+        variants: Variant IDs, each in exactly one dataset.
+        idx_sample: Rows of the .psam file to use, (N,), or None for all. Missing calls
+            are mean-imputed over these samples.
+
+    Returns:
+        Alternate allele dosages, in the order of `variants`, (N, len(variants)).
+
+    Raises:
+        ValueError: If a variant is in no dataset, or in more than one.
+    """
+    from .variants import get_variant_indices
+
+    found: dict[str, list[tuple[LancData, np.uint32]]] = {variant: [] for variant in variants}
+    for dataset in datasets:
+        for index in get_variant_indices(dataset, variants):
+            variant_id = dataset.pvar.get_variant_id(index).decode("utf8")
+            found[variant_id].append((dataset, index))
+    missing = [variant for variant, places in found.items() if not places]
+    repeated = [variant for variant, places in found.items() if len(places) > 1]
+    if missing:
+        raise ValueError(f"Variants to condition on not found: {', '.join(missing)}")
+    if repeated:
+        raise ValueError(f"Variants to condition on found more than once: {', '.join(repeated)}")
+
+    columns = []
+    for variant in variants:
+        dataset, index = found[variant][0]
+        alleles = np.asarray(dataset.get_geno(np.array([index], dtype=np.uint32)))[:, 0, :]
+        if idx_sample is not None:
+            alleles = alleles[idx_sample]
+        # A dosage is missing if either allele is
+        columns.append(np.where((alleles >= 0).all(axis=1), alleles.sum(axis=1), -1))
+    return np.asarray(impute_dosages(jnp.asarray(np.stack(columns, axis=1))), dtype=np.float64)

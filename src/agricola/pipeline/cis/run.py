@@ -30,7 +30,13 @@ from ...numerical.linear_algebra import stdize
 from ...types import TestType, TraitType
 from ...validation.cis import validate_cis_inputs
 from ..progress import ProgressReporter
-from ..step2.block import _block_results, _kernel_call, _load_block, _results_table
+from ..step2.block import (
+    _block_results,
+    _kernel_call,
+    _load_block,
+    _mask_explained_by_covariates,
+    _results_table,
+)
 from ..step2.config import Step2Config
 from ..step2.devices import run_on_devices
 from ..step2.memory import auto_block_size
@@ -85,6 +91,7 @@ def _cis_block(
     N = Y.shape[0]
     data = _load_block(dataset, block, idx_sample, jnp.ones((N, n_genes)), n_genes, config)
     data = data._replace(reported=data.reported & paired.in_window)
+    data = _mask_explained_by_covariates(data, Q)
     null = _NullModel(Y=Y[:, paired.columns], Q=Q, offset=None)
     kernel, kernel_args = _kernel_call(data, null, config)
     _, B, K, _ = data.G.shape

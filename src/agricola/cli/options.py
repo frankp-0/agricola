@@ -79,6 +79,15 @@ CatcovarList = Annotated[
     typer.Option(help="File containing categorical covariates to include in analysis"),
 ]
 SamplesFile = Annotated[str | None, typer.Option(help="Samples file")]
+ConditionList = Annotated[
+    str | None,
+    typer.Option(
+        help=(
+            "File with variant IDs to condition on, one per line: their dosages are added "
+            "to the covariates of the association tests"
+        )
+    ),
+]
 VariantFile = Annotated[
     str | None, typer.Option(help="File with variants to include, one per line")
 ]

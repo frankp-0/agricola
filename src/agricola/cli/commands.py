@@ -35,6 +35,7 @@ from .options import (
     CatcovarList,
     Chrom,
     CisWindow,
+    ConditionList,
     Covar,
     CovarFile,
     CovarList,
@@ -133,6 +134,20 @@ def _load_samples_and_traits(
     )
     idx_sample = np.where(np.isin(samples_psam, samples))[0].astype(np.uint32)
     return Y, X, phenotypes, samples, idx_sample
+
+
+def _condition(X, condition_list: str | None, datasets, idx_sample):
+    """Covariates with the dosages of the variants in `condition_list` appended."""
+    if condition_list is None:
+        return X
+    import numpy as np
+
+    from ..io.genotypes import condition_dosages
+
+    variants = load_variants(condition_list) or []
+    logger.info("Conditioning on %d variants from %s", len(variants), condition_list)
+    dosages = condition_dosages(datasets, variants, idx_sample)
+    return dosages if X is None else np.column_stack([X, dosages])
 
 
 def _parse_h2_priors(h2_prior: str):
@@ -293,6 +308,7 @@ def step2(
     catcovar_list: CatcovarList = None,
     samples_file: SamplesFile = None,
     variant_file: VariantFile = None,
+    condition_list: ConditionList = None,
     chrom: Chrom = None,
     block_size: Step2BlockSize = None,
     min_ac: MinAc = 50,
@@ -345,6 +361,8 @@ def step2(
         catcovar,
         catcovar_list,
     )
+
+    X = _condition(X, condition_list, lanc_datasets, idx_sample)
 
     # Load step1 predictions
     if step1_prefix is not None:
@@ -405,6 +423,7 @@ def cis(
     catcovar_list: CatcovarList = None,
     samples_file: SamplesFile = None,
     variant_file: VariantFile = None,
+    condition_list: ConditionList = None,
     chrom: Chrom = None,
     cis_window: CisWindow = 1_000_000,
     permutations: Permutations = 0,
@@ -440,6 +459,7 @@ def cis(
     X, samples = load_covariates(covar_file, covar, covar_list, catcovar, catcovar_list, samples)
     Y = expression_df[samples].to_numpy().T
     idx_sample = np.where(np.isin(samples_psam, samples))[0].astype(np.uint32)
+    X = _condition(X, condition_list, lanc_datasets, idx_sample)
     logger.info("Testing %d genes in %d samples\n", len(genes), len(samples))
 
     cis(
@@ -491,6 +511,7 @@ def all_steps(
     variant_file2: Annotated[
         str | None, typer.Option(help="File with variants to include in step 2, one per line")
     ] = None,
+    condition_list: ConditionList = None,
     chrom: Chrom = None,
     h2_prior: H2Prior = DEFAULT_H2_PRIORS,
     block_size1: Annotated[int, typer.Option(help="Number of variants per block in step 1")] = 1000,
@@ -570,11 +591,11 @@ def all_steps(
         memory_mode=memory_mode.value,
     )
 
-    # Run step 2
+    # Run step 2, conditioned on the --condition-list variants (step 1 is not)
     step2(
         datasets=datasets,
         Y=Y,
-        X=X,
+        X=_condition(X, condition_list, datasets, idx_sample),
         step1_predictions=step1_predictions,
         outdir=outdir,
         phenotypes=phenotypes,

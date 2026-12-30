@@ -5,7 +5,8 @@
 """Tests for the command-line interface and its input-file loading.
 
 - End to end: step1, step2, all-steps and cis run through the CLI on the toy data; cis
-  aligns the expression file's samples with the .psam file.
+  aligns the expression file's samples with the .psam file; --condition-list adds the
+  listed variants' dosages to the covariates of step2 and cis.
 - Input loading: sample filtering in .psam order, categorical covariates, and rejection
   of duplicate IIDs and mismatched plink/lanc file counts.
 """
@@ -19,9 +20,10 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 import typer
+from pgenlib import PgenReader
 from typer.testing import CliRunner
 
-from agricola import cis
+from agricola import cis, step2
 from agricola.cli import app
 from agricola.cli.data import load_lanc_data, load_pheno_and_covars, load_samples
 from agricola.validation.common import _prepare_x
@@ -148,7 +150,9 @@ def test_step2_toy(toy_cli_files):
         assert debug_dump["test_func_name"].item().endswith("qt_score_lanc")
 
 
-def test_allsteps_toy(toy_cli_files):
+def test_allsteps_toy(toy_cli_files, tmp_path):
+    """all-steps runs end to end, with step 2 conditioned on a variant."""
+    (tmp_path / "condition.txt").write_text("22:17559085:A:G\n")
     result = runner.invoke(
         app,
         [
@@ -165,6 +169,8 @@ def test_allsteps_toy(toy_cli_files):
             toy_cli_files["covar_file"],
             "--min-ac",
             "1",
+            "--condition-list",
+            str(tmp_path / "condition.txt"),
         ],
     )
     assert result.exit_code == 0
@@ -177,6 +183,73 @@ def test_allsteps_toy(toy_cli_files):
         assert {"CHR", "BP", "ID", "N"} <= set(table.column_names)
         assert "phenotype" not in table.column_names
         assert set(table.column("CHR").to_pylist()) == {"20", "21", "22"}
+
+
+def _dosages(variants: list[str], kept: list[int]) -> np.ndarray:
+    """Dosages of the given variants for the kept .psam rows, read with pgenlib and
+    mean-imputed over those rows, (N, len(variants))."""
+    columns = []
+    for variant in variants:
+        chrom = variant.split(":")[0]
+        with open(f"tests/data/chr{chrom}.pvar") as pvar:
+            ids = [line.split("\t")[2] for line in pvar if not line.startswith("#")]
+        reader = PgenReader(f"tests/data/chr{chrom}.pgen".encode())
+        dosage = np.empty(reader.get_raw_sample_ct(), np.int8)
+        reader.read(ids.index(variant), dosage)
+        dosage = dosage[kept].astype(float)
+        dosage[dosage < 0] = dosage[dosage >= 0].mean()
+        columns.append(dosage)
+    return np.column_stack(columns)
+
+
+def test_condition_list_adds_dosages_to_step2_covariates(toy_cli_files, tmp_path):
+    """step2 with --condition-list (variants on two chromosome files) equals the Python
+    step2 given the covariates plus the variants' dosages, read independently; each
+    conditioning variant's own hom test is then NaN (its dosage is a covariate)."""
+    variants = ["22:17559085:A:G", "20:3306474:T:C"]
+    (tmp_path / "condition.txt").write_text("\n".join(variants) + "\n")
+    common = ["--min-ac", "1", "--no-partition-phenotypes"]
+    result = runner.invoke(
+        app,
+        [
+            "step2",
+            "--plink-list",
+            toy_cli_files["plink_list"],
+            "--lanc-list",
+            toy_cli_files["lanc_list"],
+            "--pheno-file",
+            toy_cli_files["pheno_file"],
+            "--covar-file",
+            toy_cli_files["covar_file"],
+            "--condition-list",
+            str(tmp_path / "condition.txt"),
+            "--outdir",
+            str(tmp_path / "cli"),
+            *common,
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+
+    pheno = pd.read_csv(toy_cli_files["pheno_file"], sep="\t").set_index("#IID")
+    covars = pd.read_csv(toy_cli_files["covar_file"], sep="\t").set_index("#IID")
+    X = np.column_stack([covars.to_numpy(), _dosages(variants, list(range(20)))])
+    datasets, _, _ = load_lanc_data(
+        None, str(toy_cli_files["plink_list"]), None, str(toy_cli_files["lanc_list"]), None
+    )
+    step2(
+        datasets,
+        pheno.to_numpy(),
+        X,
+        None,
+        tmp_path / "api",
+        pheno.columns.tolist(),
+        min_ac=1,
+        partition_phenotype=False,
+    )
+    cli = pd.read_parquet(tmp_path / "cli").sort_values(by=["phenotype", "ID"])
+    api = pd.read_parquet(tmp_path / "api").sort_values(by=["phenotype", "ID"])
+    pd.testing.assert_frame_equal(cli.reset_index(drop=True), api.reset_index(drop=True))
+    assert cli.loc[cli["ID"].isin(variants), "LOG10P_HOM"].isna().all()
 
 
 def test_step2_binary_release_smoke(toy_cli_files):
@@ -217,7 +290,8 @@ def test_step2_binary_release_smoke(toy_cli_files):
 def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
     """The expression file lists samples in reverse order and lacks Sample_3; the CLI
     gives the same results as the Python function on correctly aligned inputs, including
-    the permutation p-values (so --permutations and --seed reach it)."""
+    the permutation p-values (so --permutations and --seed reach it) and conditioning
+    (--condition-list dosages, read independently, for the kept samples only)."""
     rng = np.random.default_rng(3)
     psam = [f"Sample_{i + 1}" for i in range(20)]
     kept = [sample for sample in psam if sample != "Sample_3"]
@@ -235,6 +309,7 @@ def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
     )
     bed = pd.concat([bed, expression[kept[::-1]]], axis=1)
     bed.to_csv(tmp_path / "expression.bed.gz", sep="\t", index=False)
+    (tmp_path / "condition.txt").write_text("20:3306474:T:C\n")
 
     result = runner.invoke(
         app,
@@ -258,6 +333,8 @@ def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
             "20",
             "--seed",
             "7",
+            "--condition-list",
+            str(tmp_path / "condition.txt"),
         ],
     )
     assert result.exit_code == 0, result.stdout
@@ -267,10 +344,11 @@ def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
     datasets, _, _ = load_lanc_data(
         None, str(toy_cli_files["plink_list"]), None, str(toy_cli_files["lanc_list"]), None
     )
+    dosage = _dosages(["20:3306474:T:C"], [int(i) for i in idx_sample])
     cis(
         datasets,
         expression[kept].to_numpy().T,
-        covars.loc[kept].to_numpy(),
+        np.column_stack([covars.loc[kept].to_numpy(), dosage]),
         genes,
         tmp_path / "api",
         window=8_000_000,
@@ -282,6 +360,10 @@ def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
     cli = pd.read_parquet(tmp_path / "cli" / "genes.parquet")
     api = pd.read_parquet(tmp_path / "api" / "genes.parquet")
     pd.testing.assert_frame_equal(cli, api)
+    # The conditioned variant's hom test is explained by the covariates
+    nominal = pd.read_parquet(tmp_path / "cli" / "nominal")
+    conditioned = nominal.loc[nominal["ID"] == "20:3306474:T:C", "LOG10P_HOM"]
+    assert len(conditioned) and conditioned.isna().all()
 
 
 def test_load_samples_filters_in_psam_order(tmp_path):
