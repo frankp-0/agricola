@@ -164,6 +164,16 @@ Expression = Annotated[
 CisWindow = Annotated[
     int, typer.Option(min=0, help="Test variants within this many base pairs of each TSS")
 ]
+Permutations = Annotated[
+    int,
+    typer.Option(
+        min=0,
+        help=(
+            "Permutations for gene-level p-values (beta approximation), e.g. 1000; "
+            "0 for nominal results only. Each costs about as much as the nominal scan"
+        ),
+    ),
+]
 MinAc = Annotated[
     int,
     typer.Option(

@@ -155,6 +155,8 @@ column per sample and no missing values, so all genes share each variant's desig
 | `--variant-file` | TEXT | optional | File with variants to include, one per line |
 | `--chrom` | TEXT | optional | Test only this chromosome |
 | `--cis-window` | INTEGER | optional | Test variants within this many base pairs of each gene's TSS [default: 1000000] |
+| `--permutations` | INTEGER | optional | Permutations for gene-level p-values, e.g. 1000; 0 for nominal results only. Each costs about as much as the nominal scan [default: 0] |
+| `--seed` | INTEGER | optional | Random seed for the permutations [default: 100] |
 | `--block-size` | INTEGER | optional | Number of variants per block [default: the largest that fits in memory, up to 1000] |
 | `--min-ac`, `--min-ac-g`, `--min-ac-h` | INTEGER | optional | Minimum allele counts, as for `step2` [default: 50] |
 | `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |

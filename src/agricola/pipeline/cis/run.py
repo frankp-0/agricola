@@ -8,7 +8,8 @@ Each block of variants is tested against the genes whose cis windows overlap it 
 `pairing.py`), with step 2's quantitative-trait kernels. Expression has no missing
 values, so all genes share each variant's design and the kernels map over variants only
 (the `*_impute` kernels). Writes every gene-variant pair (nominal results) and each
-gene's lead variant, the one with the smallest CCT p-value.
+gene's lead variant, the one with the smallest CCT p-value, with gene-level p-values from
+permutations when requested (see `permutations.py`).
 """
 
 import logging
@@ -32,10 +33,17 @@ from ..progress import ProgressReporter
 from ..step2.block import _block_results, _kernel_call, _load_block, _results_table
 from ..step2.config import Step2Config
 from ..step2.devices import run_on_devices
-from ..step2.memory import auto_block_size
+from ..step2.memory import auto_block_size, lanes_that_fit
 from ..step2.null_model import _blocks_by_chromosome, _null_model, _NullModel
 from ..writer import ParquetRotatingWriter
 from .pairing import _block_genes, _genes_per_variant, _max_block_genes
+from .permutations import (
+    block_minima,
+    gene_pvalues,
+    permutation_indices,
+    permuted_expression,
+    permuted_log10p_cct,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +59,9 @@ def _cis_block(
     n_genes: int,
     idx_sample: Array | None,
     config: Step2Config,
-) -> pd.DataFrame | None:
+    order: np.ndarray | None = None,
+    chunk: int = 1,
+) -> tuple[pd.DataFrame, np.ndarray, np.ndarray | None] | None:
     """Test one block of variants against the genes whose windows overlap it.
 
     Args:
@@ -65,10 +75,13 @@ def _cis_block(
         n_genes: Number of gene columns per block, after padding.
         idx_sample: Rows of the .psam file to use, (N,), or None for all.
         config: Settings for this run.
+        order: Sample orders of the permutations, (R, N), or None for none.
+        chunk: Number of permutations tested at once; R must be a multiple of it.
 
     Returns:
-        One row per tested gene-variant pair, or None if no gene's window overlaps the
-        block.
+        None if no gene's window overlaps the block. Otherwise one row per tested
+        gene-variant pair, the genes' columns in Y (see `_BlockGenes`), and with
+        permutations, each gene's smallest CCT log10 p-value per permutation, (G, R).
     """
     paired = _block_genes(position, genes["tss"].to_numpy(), window, n_genes)
     if not paired.in_window.any():
@@ -87,7 +100,17 @@ def _cis_block(
     table = table.rename(columns={"phenotype": "gene_id"})
     tss = dict(zip(genes["gene_id"], genes["tss"], strict=True))
     table["TSS_DISTANCE"] = table["BP"].astype(np.int64) - table["gene_id"].map(tss)
-    return table
+    if order is None:
+        return table, paired.columns, None
+
+    minima = []
+    for start in range(0, len(order), chunk):
+        Y_perm = permuted_expression(Y[:, paired.columns], Q[:, :, 0], order[start : start + chunk])
+        kernel, kernel_args = _kernel_call(data, null._replace(Y=Y_perm), config)
+        result = run_on_devices(kernel, kernel_args, config.n_devices)
+        log10p_cct = permuted_log10p_cct(result, B, n_genes * chunk)
+        minima.append(block_minima(log10p_cct, data.reported, n_genes))
+    return table, paired.columns, np.concatenate(minima, axis=1)
 
 
 def _lead_variants(pairs: pd.DataFrame) -> pd.DataFrame:
@@ -107,7 +130,9 @@ def _cis_chromosome(
     window: int,
     idx_sample: Array | None,
     config: Step2Config,
-) -> list[pd.DataFrame]:
+    order: np.ndarray | None = None,
+    lanes: int = 0,
+) -> tuple[list[pd.DataFrame], np.ndarray | None]:
     """Test one chromosome's blocks, writing the nominal results.
 
     Args:
@@ -120,22 +145,52 @@ def _cis_chromosome(
         window: cis window, in base pairs from the TSS.
         idx_sample: Rows of the .psam file to use, (N,), or None for all.
         config: Settings for this run.
+        order: Sample orders of the permutations, (R, N), or None for none.
+        lanes: Lanes (variants times phenotypes) that fit in memory at once, which sets
+            how many permutations are tested together.
 
     Returns:
-        Each block's lead variant per gene (see `_lead_variants`).
+        Each block's lead variant per gene (see `_lead_variants`), and with permutations,
+        each gene's smallest CCT log10 p-value per permutation, (G_chr, R).
     """
     positions = [np.asarray(dataset.get_info(block)["BP"], dtype=np.int64) for block in blocks]
     tss = np.asarray(genes["tss"], dtype=np.int64)
     n_genes = _max_block_genes(positions, tss, window)
+    minima, chunk = None, 1
+    if order is not None:
+        R = len(order)
+        minima = np.full((len(genes), R), np.inf)
+        # Test as many permutations at once as fit, in equal chunks so each compiles once;
+        # the last chunk is padded with repeated permutations, which are then dropped
+        chunk = min(R, max(1, lanes // (config.block_size * n_genes)))
+        n_chunks = -(-R // chunk)
+        chunk = -(-R // n_chunks)
+        order = np.concatenate([order, order[: n_chunks * chunk - R]])
     leads = []
     for block, position in zip(blocks, positions, strict=True):
-        table = _cis_block(
-            dataset, null.Y, null.Q, genes, block, position, window, n_genes, idx_sample, config
+        tested = _cis_block(
+            dataset,
+            null.Y,
+            null.Q,
+            genes,
+            block,
+            position,
+            window,
+            n_genes,
+            idx_sample,
+            config,
+            order,
+            chunk,
         )
-        if table is not None and len(table):
+        if tested is None:
+            continue
+        table, columns, block_min = tested
+        if len(table):
             writer.write(pa.Table.from_pandas(table, preserve_index=False))
             leads.append(_lead_variants(table))
-    return leads
+        if minima is not None and block_min is not None:
+            np.minimum.at(minima, columns, block_min[:, : minima.shape[1]])
+    return leads, minima
 
 
 def cis(
@@ -156,12 +211,16 @@ def cis(
     min_ac_g: int | None = None,
     min_ac_h: int | None = None,
     devices: int | None = None,
+    permutations: int = 0,
+    seed: int = 100,
 ) -> None:
     """Map cis-eQTLs: test each gene against the variants within its window.
 
     Writes `outdir/nominal/part-*.parquet`, one row per tested gene-variant pair with the
     step 2 statistics and `TSS_DISTANCE`, and `outdir/genes.parquet`, each gene's lead
     variant (smallest `LOG10P_CCT`) with its number of tested variants (`N_VARIANTS`).
+    With permutations, the gene table also has the gene-level p-values (see
+    `permutations.gene_pvalues`).
 
     Args:
         datasets: Genotype and local-ancestry datasets, one per PLINK2 fileset.
@@ -185,6 +244,9 @@ def cis(
         min_ac_h: Minimum minor allele count for the homogeneous column.
         devices: Number of JAX devices to split each block's variants across, or None for
             all of them.
+        permutations: Number of permutations for the gene-level p-values, or 0 for none.
+            Each costs about as much as the nominal scan.
+        seed: Random seed for the permutations.
     """
     min_ac_g = min_ac if min_ac_g is None else min_ac_g
     min_ac_h = min_ac if min_ac_h is None else min_ac_h
@@ -193,6 +255,8 @@ def cis(
     if not 1 <= n_devices <= n_available:
         raise ValueError(f"devices must be between 1 and {n_available} (the devices JAX sees).")
 
+    if not isinstance(permutations, int) or permutations < 0:
+        raise ValueError(f"permutations must be a non-negative integer, got {permutations}")
     Y, X, genes, idx_sample, test_type_enum = validate_cis_inputs(
         datasets, Y, X, genes, window, B, idx_sample, variants, test_type, min_ac_g, min_ac_h
     )
@@ -208,6 +272,10 @@ def cis(
         per_variant = _genes_per_variant(genes, window)
         B = auto_block_size(N, per_variant, len(datasets[0].ancestries), n_devices)
     n_devices = min(n_devices, B)
+    K = len(datasets[0].ancestries)
+    order = permutation_indices(permutations, N, seed) if permutations else None
+    lanes = lanes_that_fit(N, K) if permutations else 0
+    minima = np.full((len(genes), permutations), np.inf)
 
     config = Step2Config(
         trait_type=TraitType.QT,
@@ -243,7 +311,7 @@ def cis(
                             Y[:, on_chrom], jnp.ones((N, 1)), X, jnp.zeros((N, 1)), config
                         )
                         chrom_genes = pd.DataFrame(genes.loc[on_chrom]).reset_index(drop=True)
-                        leads += _cis_chromosome(
+                        chrom_leads, chrom_minima = _cis_chromosome(
                             dataset,
                             writer,
                             null,
@@ -252,10 +320,18 @@ def cis(
                             window,
                             idx_sample,
                             config,
+                            order,
+                            lanes,
                         )
+                        leads += chrom_leads
+                        if chrom_minima is not None:
+                            minima[on_chrom] = np.minimum(minima[on_chrom], chrom_minima)
                     pbar.update(len(blocks))
 
     gene_table = _gene_table(genes, leads)
+    if permutations:
+        observed = gene_table.reindex(columns=["LOG10P_CCT"]).iloc[:, 0].to_numpy(np.float64)
+        gene_table = pd.concat([gene_table, gene_pvalues(observed, minima)], axis=1)
     gene_table.to_parquet(outdir_path / "genes.parquet", index=False)
     elapsed = str(timedelta(seconds=int(time.perf_counter() - time_start)))
     logger.info("cis mapping completed in: %s", elapsed)

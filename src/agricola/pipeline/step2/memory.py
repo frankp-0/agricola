@@ -82,6 +82,17 @@ def _memory_limit() -> int:
     return ram if cgroup_limit is None else min(ram, cgroup_limit)
 
 
+def lanes_that_fit(n_samples: int, n_ancestries: int) -> int:
+    """How many lanes (variants times phenotypes) of a block fit in the memory a block may use.
+
+    Args:
+        n_samples: Number of samples N.
+        n_ancestries: Number of ancestries K.
+    """
+    lane_bytes = _BYTES_PER_ANCESTRY * n_ancestries * n_samples
+    return int(_MEMORY_FRACTION * _memory_limit() // lane_bytes)
+
+
 def auto_block_size(n_samples: int, n_phenotypes: int, n_ancestries: int, n_devices: int) -> int:
     """The largest step 2 block size that fits in memory, up to `_MAX_BLOCK_SIZE`.
 
@@ -94,10 +105,7 @@ def auto_block_size(n_samples: int, n_phenotypes: int, n_ancestries: int, n_devi
         n_ancestries: Number of ancestries K.
         n_devices: Number of devices each block is split across.
     """
-    limit = _memory_limit()
-    lane_bytes = _BYTES_PER_ANCESTRY * n_ancestries * n_samples * n_phenotypes
-    fits = int(_MEMORY_FRACTION * limit // lane_bytes)
-    block_size = min(fits, _MAX_BLOCK_SIZE)
+    block_size = min(lanes_that_fit(n_samples, n_ancestries) // n_phenotypes, _MAX_BLOCK_SIZE)
     if block_size >= n_devices:
         block_size -= block_size % n_devices
     if block_size < 1:
@@ -106,5 +114,6 @@ def auto_block_size(n_samples: int, n_phenotypes: int, n_ancestries: int, n_devi
             "consider fewer phenotypes per run."
         )
     block_size = max(block_size, 1)
-    logger.info(f"Step 2 block size: {block_size} variants (memory limit {limit / 1e9:.1f} GB)")
+    limit_gb = _memory_limit() / 1e9
+    logger.info(f"Step 2 block size: {block_size} variants (memory limit {limit_gb:.1f} GB)")
     return block_size

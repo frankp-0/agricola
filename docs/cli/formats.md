@@ -172,3 +172,15 @@ outdir/
   (the smallest `LOG10P_CCT`) and that variant's fields, and `N_VARIANTS`, the number of
   variants tested. Genes with no variants in their window have `N_VARIANTS` 0 and empty
   fields.
+
+With `--permutations`, `genes.parquet` also has gene-level p-values, computed as in
+FastQTL and tensorQTL. Each permutation shuffles the samples of every gene's expression
+(residualized on the covariates) and keeps the gene's smallest `LOG10P_CCT`; a beta
+distribution fitted to these minima gives the p-value of the observed minimum.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| LOG10P_PERM | double | Empirical p-value: (1 + permutations with a minimum at least as small) / (1 + permutations) |
+| BETA_SHAPE1, BETA_SHAPE2 | double | Shape parameters of the beta distribution fitted to the permutation minima (empty if the fit fails, which is possible with few permutations) |
+| LOG10P_BETA | double | Gene-level p-value: the observed minimum `LOG10P_CCT` under the fitted beta distribution |
+| LOG10Q | double | Storey q-value of `LOG10P_BETA` across genes, with the proportion of null genes estimated at lambda = 0.5. Genes with `LOG10Q` below log10(0.05) are eGenes at a 5% false discovery rate |

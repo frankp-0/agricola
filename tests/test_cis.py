@@ -8,6 +8,10 @@
   cis mapping inherits step 2's tested statistics (pairing and padding change nothing).
 - Each gene's lead variant is its smallest CCT p-value, and genes with no variants in
   their window are listed with none.
+- Permutations: each permutation's minimum equals the lead CCT p-value of cis mapping on
+  that permutation of the residualized expression, also when permutations are tested in
+  padded chunks. The beta p-value's small-p asymptote continues the exact CDF, and the
+  q-values are Storey's (pi0 times Benjamini-Hochberg).
 - Input validation: a table of invalid inputs and the expected error.
 """
 
@@ -15,9 +19,11 @@ import jax
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import false_discovery_control
 
 from agricola import step2
-from agricola.pipeline.cis import cis
+from agricola.pipeline.cis import cis, run
+from agricola.pipeline.cis.permutations import _log10p_beta, _log10q_storey, permutation_indices
 
 WINDOW = 8_000_000
 
@@ -94,6 +100,52 @@ def test_cis_lead_variant_is_each_genes_smallest_cct(tmp_path, toy_lanc_datasets
     assert pd.isna(genes.loc["GENE_D", "LOG10P_CCT"])
 
 
+def test_permutation_minima_match_cis_on_permuted_expression(
+    tmp_path, toy_lanc_datasets, monkeypatch
+):
+    """Minima from cis with 3 permutations, against cis run on each permuted copy of the
+    expression residualized on the covariates (which cis residualizes again). Memory is
+    patched to fit 2 permutations at once on chr22 (2 genes, so one chunk is padded) and
+    all 3 on chr20 (1 gene)."""
+    Y, X = _inputs()
+    captured = {}
+
+    def capture(observed, minima):
+        captured["minima"] = minima
+        return pd.DataFrame(index=range(len(observed)))
+
+    monkeypatch.setattr(run, "gene_pvalues", capture)
+    monkeypatch.setattr(run, "lanes_that_fit", lambda n_samples, n_ancestries: 20)
+    with jax.enable_x64(True):
+        cis(toy_lanc_datasets, Y, X, GENES, tmp_path / "perm", WINDOW, B=5, permutations=3, seed=4)
+        X1 = np.column_stack([np.ones(len(X)), X])
+        resid = Y - X1 @ np.linalg.lstsq(X1, Y, rcond=None)[0]
+        for k, order in enumerate(permutation_indices(3, len(Y), seed=4)):
+            cis(toy_lanc_datasets, resid[order], X, GENES, tmp_path / f"{k}", WINDOW, B=5)
+            leads = pd.read_parquet(tmp_path / f"{k}" / "genes.parquet")
+            expected = leads["LOG10P_CCT"].fillna(np.inf).to_numpy()
+            np.testing.assert_allclose(captured["minima"][:, k], expected, rtol=1e-8)
+
+
+def test_beta_pvalue_asymptote_continues_the_exact_cdf():
+    """Below 1e-300 the asymptote takes over; on a log scale the CDF there is linear with
+    slope a, so the exact values at -299 and -300 extrapolate to it."""
+    a, b = np.array([1.05]), np.array([2000.0])
+    exact = _log10p_beta(np.array([-299.0, -300.0]), a, b)
+    asymptote = _log10p_beta(np.array([-310.0]), a, b)
+    np.testing.assert_allclose(asymptote, exact[1] + 10 * (exact[1] - exact[0]), rtol=1e-10)
+
+
+def test_storey_qvalues_are_pi0_times_benjamini_hochberg():
+    rng = np.random.default_rng(5)
+    p = np.concatenate([rng.uniform(size=80), rng.uniform(0, 1e-4, size=20), [np.nan]])
+    pi0 = np.mean(p[:-1] > 0.5) / 0.5
+    expected = np.log10(pi0 * false_discovery_control(p[:-1]))
+    log10q = _log10q_storey(np.log10(p))
+    np.testing.assert_allclose(log10q[:-1], expected, rtol=1e-12)
+    assert np.isnan(log10q[-1])
+
+
 CIS_INVALID_INPUTS = {
     "missing expression": ({"Y": np.full((20, 4), np.nan)}, ValueError, "missing values"),
     "genes lack tss": ({"genes": GENES.drop(columns="tss")}, ValueError, "gene_id, chrom and tss"),
@@ -103,6 +155,7 @@ CIS_INVALID_INPUTS = {
         "must be unique",
     ),
     "negative window": ({"window": -1}, ValueError, "non-negative"),
+    "negative permutations": ({"permutations": -1}, ValueError, "permutations"),
     "too few genes for Y": ({"genes": GENES.iloc[:2]}, ValueError, "phenotype has length"),
 }
 

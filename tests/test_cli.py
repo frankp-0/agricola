@@ -216,7 +216,8 @@ def test_step2_binary_release_smoke(toy_cli_files):
 
 def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
     """The expression file lists samples in reverse order and lacks Sample_3; the CLI
-    gives the same results as the Python function on correctly aligned inputs."""
+    gives the same results as the Python function on correctly aligned inputs, including
+    the permutation p-values (so --permutations and --seed reach it)."""
     rng = np.random.default_rng(3)
     psam = [f"Sample_{i + 1}" for i in range(20)]
     kept = [sample for sample in psam if sample != "Sample_3"]
@@ -253,6 +254,10 @@ def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
             "8000000",
             "--min-ac",
             "1",
+            "--permutations",
+            "20",
+            "--seed",
+            "7",
         ],
     )
     assert result.exit_code == 0, result.stdout
@@ -271,6 +276,8 @@ def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
         window=8_000_000,
         min_ac=1,
         idx_sample=idx_sample,
+        permutations=20,
+        seed=7,
     )
     cli = pd.read_parquet(tmp_path / "cli" / "genes.parquet")
     api = pd.read_parquet(tmp_path / "api" / "genes.parquet")
