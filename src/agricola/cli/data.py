@@ -124,6 +124,77 @@ def _check_unique_iids(df: DataFrame, path: str | Path) -> None:
         raise ValueError(f"Duplicate IIDs in {path}: {', '.join(examples)}")
 
 
+def _read_list(values: list[str] | None, list_file: str | None, name: str) -> list[str] | None:
+    """Values given directly or in a file (one per line), or None if neither is given."""
+    if list_file is not None and values is not None:
+        raise ValueError(f"Only one of {name} and {name}_list may be provided")
+    if list_file is not None:
+        with Path(list_file).open() as file:
+            return [line.strip() for line in file]
+    return values
+
+
+def load_covariates(
+    covar_file: str | None,
+    covar: list[str] | None,
+    covar_list: str | None,
+    catcovar: list[str] | None,
+    catcovar_list: str | None,
+    samples: list[str],
+) -> tuple[Array | None, list[str]]:
+    """Load covariates for the given samples, dropping samples with a missing value.
+
+    Categorical covariates are one-hot encoded without their first level.
+
+    Args:
+        covar_file: Covariate file, or None for no covariates.
+        covar: Covariates to use, or None for all (alternative to covar_list).
+        covar_list: File with covariates to use, one per line.
+        catcovar: Categorical covariates, a subset of the covariates.
+        catcovar_list: File with categorical covariates, one per line.
+        samples: Sample IDs to consider, in .psam order.
+
+    Returns:
+        Covariates X, (N, C), or None without a covariate file, and the sample IDs kept,
+        in .psam order.
+    """
+    import jax.numpy as jnp
+    import pandas as pd
+
+    covariates = _read_list(covar, covar_list, "covar")
+    catcovariates = _read_list(catcovar, catcovar_list, "catcovar")
+    if not covar_file:
+        return None, samples
+
+    df_covar = _read_pheno_covar(covar_file)
+    covar_cols = ["IID"]
+    if "FID" in df_covar.columns:
+        covar_cols.append("FID")
+    if covariates is not None:
+        missing = [cov for cov in covariates if cov not in df_covar.columns]
+        if missing:
+            raise ValueError(f"Requested covariates missing from covar file: {missing}")
+        covar_cols.extend(covariates)
+    else:
+        covar_cols.extend(col for col in df_covar.columns if col not in {"IID", "FID"})
+    df_covar = df_covar[covar_cols]
+
+    sample_intersection = set(samples) & set(df_covar["IID"].astype(str))
+    samples = [sample for sample in samples if sample in sample_intersection]
+    df_covar = df_covar[df_covar["IID"].astype(str).isin(samples)]  # pyright: ignore
+    df_covar = df_covar.dropna()  # pyright: ignore
+
+    sample_intersection = set(df_covar["IID"].astype(str))
+    samples = [sample for sample in samples if sample in sample_intersection]
+
+    df_covar["IID"] = pd.Categorical(df_covar["IID"].astype(str), categories=samples, ordered=True)
+    df_covar = df_covar.sort_values(by="IID").reset_index(drop=True)  # pyright: ignore[reportCallIssue]
+    df_covar_noid = df_covar.drop("IID", axis=1).drop("FID", axis=1, errors="ignore")
+    dummies = pd.get_dummies(df_covar_noid, columns=catcovariates, drop_first=True, dtype=float)
+    X = jnp.asarray(dummies.to_numpy())
+    return X, samples
+
+
 def load_pheno_and_covars(
     pheno_file: str,
     covar_file: str | None,
@@ -162,69 +233,8 @@ def load_pheno_and_covars(
     sample_intersection = set(samples_sub) & set(df_pheno["IID"].astype(str))
     samples = [sample for sample in samples_sub if sample in sample_intersection]
 
-    if pheno_list is not None and pheno is not None:
-        raise ValueError("Only one of pheno and pheno_list may be provided")
-    if covar_list is not None and covar is not None:
-        raise ValueError("Only one of covar and covar_list may be provided")
-
-    if pheno_list is not None:
-        with Path(pheno_list).open() as file:
-            phenotypes = [p.strip() for p in file]
-    elif pheno is not None:
-        phenotypes = pheno
-    else:
-        phenotypes = None
-
-    if covar_list is not None:
-        with Path(covar_list).open() as file:
-            covariates = [p.strip() for p in file]
-    elif covar is not None:
-        covariates = covar
-    else:
-        covariates = None
-
-    if catcovar_list is not None:
-        with Path(catcovar_list).open() as file:
-            catcovariates = [p.strip() for p in file]
-    elif catcovar is not None:
-        catcovariates = catcovar
-    else:
-        catcovariates = None
-
-    if covar_file:
-        df_covar = _read_pheno_covar(covar_file)
-        covar_cols = ["IID"]
-        if "FID" in df_covar.columns:
-            covar_cols.append("FID")
-        if covariates is not None:
-            missing = [cov for cov in covariates if cov not in df_covar.columns]
-            if missing:
-                raise ValueError(f"Requested covariates missing from covar file: {missing}")
-            covar_cols.extend(covariates)
-        else:
-            covar_cols.extend(col for col in df_covar.columns if col not in {"IID", "FID"})
-        df_covar = df_covar[covar_cols]
-
-        sample_intersection = set(samples) & set(df_covar["IID"].astype(str))
-        samples = [sample for sample in samples if sample in sample_intersection]
-        df_covar = df_covar[df_covar["IID"].astype(str).isin(samples)]  # pyright: ignore
-        df_covar = df_covar.dropna()  # pyright: ignore
-
-        sample_intersection = set(df_covar["IID"].astype(str))
-        samples = [sample for sample in samples if sample in sample_intersection]
-
-        df_covar["IID"] = pd.Categorical(
-            df_covar["IID"].astype(str), categories=samples, ordered=True
-        )
-        df_covar = df_covar.sort_values(by="IID").reset_index(drop=True)  # pyright: ignore[reportCallIssue]
-        df_covar_noid = df_covar.drop("IID", axis=1).drop("FID", axis=1, errors="ignore")
-        X = jnp.asarray(
-            pd.get_dummies(
-                df_covar_noid, columns=catcovariates, drop_first=True, dtype=float
-            ).to_numpy()
-        )
-    else:
-        X = None
+    phenotypes = _read_list(pheno, pheno_list, "pheno")
+    X, samples = load_covariates(covar_file, covar, covar_list, catcovar, catcovar_list, samples)
 
     df_pheno = df_pheno[df_pheno["IID"].astype(str).isin(samples)]
     df_pheno["IID"] = pd.Categorical(df_pheno["IID"].astype(str), categories=samples, ordered=True)
@@ -234,6 +244,42 @@ def load_pheno_and_covars(
     Y = jnp.asarray(df_pheno.drop("IID", axis=1).drop("FID", axis=1, errors="ignore").to_numpy())
     phenotypes = df_pheno.drop("IID", axis=1).drop("FID", axis=1, errors="ignore").columns.to_list()
     return Y, X, phenotypes, samples
+
+
+def load_expression(path: str, samples: list[str]) -> tuple[DataFrame, DataFrame, list[str]]:
+    """Read gene expression in tensorQTL's BED layout, for the samples present in it.
+
+    The file (optionally gzipped) has the columns chr, start, end and gene ID, then one
+    column per sample. As in a BED file, positions are 0-based and half-open, so the TSS
+    is the `end` column (`start` = TSS - 1).
+
+    Args:
+        path: Expression BED file.
+        samples: Sample IDs to consider, in .psam order.
+
+    Returns:
+        The expression, one row per gene and one column per kept sample; the genes
+        (`gene_id`, `chrom`, `tss`); and the kept sample IDs, in .psam order.
+    """
+    import pandas as pd
+
+    bed = pd.read_csv(path, sep="\t")
+    if bed.shape[1] < 5:
+        raise ValueError(f"{path} must have chr, start, end, gene ID and sample columns")
+    sample_columns = [str(c) for c in bed.columns[4:]]
+    if len(set(sample_columns)) != len(sample_columns):
+        raise ValueError(f"Sample IDs are duplicated in {path}")
+    bed.columns = [*bed.columns[:4], *sample_columns]
+    genes = pd.DataFrame(
+        {
+            "gene_id": bed.iloc[:, 3].astype(str),
+            "chrom": bed.iloc[:, 0].astype(str),
+            "tss": bed.iloc[:, 2].astype("int64"),
+        }
+    )
+    in_bed = set(sample_columns)
+    samples = [sample for sample in samples if sample in in_bed]
+    return pd.DataFrame(bed.loc[:, samples]), genes, samples
 
 
 def load_lanc_data(

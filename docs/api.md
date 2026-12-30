@@ -1,6 +1,6 @@
 # agricola Python API
 
-`agricola` exports two functions which can be used in place of the recommended command line workflow:
+`agricola` exports three functions which can be used in place of the recommended command line workflow:
 
 The implementation is organized into focused namespaces:
 
@@ -21,6 +21,13 @@ The implementation is organized into focused namespaces:
       show_source: true
 
 ## ::: agricola.pipeline.step2.step2
+
+    handler: python
+    options:
+      show_root_heading: true
+      show_source: true
+
+## ::: agricola.pipeline.cis.cis
 
     handler: python
     options:

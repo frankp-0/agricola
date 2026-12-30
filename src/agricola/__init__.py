@@ -8,9 +8,9 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .api import TestType, TraitType, step1, step2
+    from .api import TestType, TraitType, cis, step1, step2
 
-__all__ = ["TestType", "TraitType", "step1", "step2"]
+__all__ = ["TestType", "TraitType", "cis", "step1", "step2"]
 
 
 def __getattr__(name: str):

@@ -17,6 +17,8 @@ import typer
 
 from .data import (
     list_from_csv,
+    load_covariates,
+    load_expression,
     load_lanc_data,
     load_pgen_data,
     load_pheno_and_covars,
@@ -32,11 +34,13 @@ from .options import (
     Catcovar,
     CatcovarList,
     Chrom,
+    CisWindow,
     Covar,
     CovarFile,
     CovarList,
     Devices,
     DoublePrecision,
+    Expression,
     H2Prior,
     Impute,
     Lanc,
@@ -379,6 +383,80 @@ def step2(
         min_ac_h=min_ac_h,
         devices=devices,
         debug_dump_path=debug_dump_path,
+    )
+
+
+@app.command()
+def cis(
+    *,
+    plink: Plink = None,
+    plink_list: PlinkList = None,
+    lanc: Lanc = None,
+    lanc_list: LancList = None,
+    ancestries: Ancestries = None,
+    expression: Expression,
+    outdir: Outdir,
+    overwrite: Overwrite = False,
+    covar_file: CovarFile = None,
+    covar: Covar = None,
+    covar_list: CovarList = None,
+    catcovar: Catcovar = None,
+    catcovar_list: CatcovarList = None,
+    samples_file: SamplesFile = None,
+    variant_file: VariantFile = None,
+    chrom: Chrom = None,
+    cis_window: CisWindow = 1_000_000,
+    block_size: Step2BlockSize = None,
+    min_ac: MinAc = 50,
+    min_ac_g: MinAcG = None,
+    min_ac_h: MinAcH = None,
+    test_type: TestType = "score",
+    adjust_lanc: AdjustLanc = True,
+    double_precision: DoublePrecision = False,
+    devices: Devices = None,
+    backend: Backend = None,
+    log: Log = None,
+    verbose: Verbose = False,
+) -> None:
+    """Map cis-eQTLs: test each gene against the variants near its TSS, written to --outdir."""
+    setup_logging(log, verbose)
+    set_cpu_devices(devices)
+    report_devices(backend)
+    logger.debug(get_options_msg(locals()))
+    _set_double_precision(double_precision)
+
+    import numpy as np
+
+    from ..pipeline.cis import cis
+
+    ancestries_list = list_from_csv(ancestries)
+    lanc_datasets, plinks, _ = load_lanc_data(plink, plink_list, lanc, lanc_list, ancestries_list)
+    variants = load_variants(variant_file)
+    samples, samples_psam = load_samples(plinks, samples_file)
+    expression_df, genes, samples = load_expression(expression, samples)
+    X, samples = load_covariates(covar_file, covar, covar_list, catcovar, catcovar_list, samples)
+    Y = expression_df[samples].to_numpy().T
+    idx_sample = np.where(np.isin(samples_psam, samples))[0].astype(np.uint32)
+    logger.info("Testing %d genes in %d samples\n", len(genes), len(samples))
+
+    cis(
+        datasets=lanc_datasets,
+        Y=Y,
+        X=X,
+        genes=genes,
+        outdir=outdir,
+        window=cis_window,
+        test_type=test_type,
+        chrom=chrom,
+        B=block_size,
+        min_ac=min_ac,
+        idx_sample=idx_sample,
+        variants=variants,
+        adjust_lanc=adjust_lanc,
+        overwrite=overwrite,
+        min_ac_g=min_ac_g,
+        min_ac_h=min_ac_h,
+        devices=devices,
     )
 
 

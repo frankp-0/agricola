@@ -136,6 +136,34 @@ These are the non-global options for `step2`:
     `--pheno-list` and `--covar` and `--covar-list`, either one may be provided
     or neither (to use all phenotypes/covariates).
 
+## cis Options
+
+These are the non-global options for `cis` (cis-eQTL mapping). Expression has one
+column per sample and no missing values, so all genes share each variant's design.
+
+| Option | Argument | Type | Description |
+| --- | --- | --- | --- |
+| `--lanc` | TEXT | optional | Local ancestry .lanc file. This option can be repeated to specify multiple files |
+| `--lanc-list` | TEXT | optional | File containing .lanc file paths, one per line |
+| `--expression` | TEXT | required | Gene expression BED file (see [File Formats](formats.md#gene-expression)) |
+| `--outdir` | TEXT | required | Output directory. With `--no-overwrite`, it must not already exist |
+| `--overwrite` | | optional | If true, an existing `--outdir` is deleted first [default: `--no-overwrite`] |
+| `--covar-file` | TEXT | optional | Covariates file, e.g. genetic and expression principal components |
+| `--covar`, `--covar-list` | TEXT | optional | Covariates to include, as for `step2` [default: all] |
+| `--catcovar`, `--catcovar-list` | TEXT | optional | Categorical covariates, as for `step2` |
+| `--samples-file` | TEXT | optional | Samples file |
+| `--variant-file` | TEXT | optional | File with variants to include, one per line |
+| `--chrom` | TEXT | optional | Test only this chromosome |
+| `--cis-window` | INTEGER | optional | Test variants within this many base pairs of each gene's TSS [default: 1000000] |
+| `--block-size` | INTEGER | optional | Number of variants per block [default: the largest that fits in memory, up to 1000] |
+| `--min-ac`, `--min-ac-g`, `--min-ac-h` | INTEGER | optional | Minimum allele counts, as for `step2` [default: 50] |
+| `--test-type` | TEXT | optional | Either "score" or "wald" [default: score] |
+| `--adjust-lanc` | | optional | Either `--adjust-lanc` or `--no-adjust-lanc` [default: `--adjust-lanc`] |
+| `--devices` | INTEGER | optional | Number of devices (CPU cores or GPUs) to split blocks across [default: all available] |
+
+Samples are those in the genotype files (and `--samples-file`) that also have an
+expression column and complete covariates, in `.psam` order.
+
 ## All Steps Options
 
 These are the non-global options for `all-steps`

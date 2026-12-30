@@ -32,7 +32,7 @@ The first run compiles JAX kernels and takes about a minute; later runs reuse
 | `test_numerical.py` | The rank rules that decide when a column is collinear or constant, including the biobank-scale cases (N = 2M in float32) that tolerances growing with N used to get wrong. |
 | `test_step2.py` | Step 2 behaviors: a table of invalid inputs; results that do not depend on the block size or the number of devices; the automatic block size and the job memory limit it reads; ancestry-specific imputation of missing alleles; allele-count filters; which variants get the binary het-vs-hom pass; empty blocks; earlier results survive an invalid call and are replaced by a valid one with `overwrite`; the Cauchy combination test against its formula; the Parquet writer (success marker, nothing written on error, row order). |
 | `test_cis.py` | cis-eQTL mapping: results equal step 2's within each gene's window (score and Wald, float64); each gene's lead variant is its smallest CCT p-value, and genes with no variants in their window are listed; a table of invalid inputs. |
-| `test_cli.py` | The command line end to end (step1, step2, all-steps) and input-file loading (sample order, categorical covariates, duplicate IIDs, mismatched file counts). |
+| `test_cli.py` | The command line end to end (step1, step2, all-steps, cis, including aligning the expression file's samples with the .psam) and input-file loading (sample order, categorical covariates, duplicate IIDs, mismatched file counts). |
 
 Shared fixtures live in `conftest.py`: `toy_pgen_datasets` and `toy_lanc_datasets`, the
 toy chromosomes 20-22 (20 samples) in `tests/data`. `conftest.py` also gives JAX three CPU

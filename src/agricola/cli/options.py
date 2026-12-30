@@ -154,6 +154,16 @@ PruneBlocks = Annotated[
     ),
 ]
 Chrom = Annotated[str | None, typer.Option(help="Chromosome")]
+Expression = Annotated[
+    str,
+    typer.Option(
+        help="Gene expression BED file (tensorQTL layout, may be gzipped): chr, start, "
+        "end (the TSS), gene ID, then one column per sample",
+    ),
+]
+CisWindow = Annotated[
+    int, typer.Option(min=0, help="Test variants within this many base pairs of each TSS")
+]
 MinAc = Annotated[
     int,
     typer.Option(

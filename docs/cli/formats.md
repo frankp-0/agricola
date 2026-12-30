@@ -78,6 +78,20 @@ sample2 sample2 175 -2.04
 sample3 sample3 161 0.81
 ```
 
+### Gene Expression
+
+`cis` reads gene expression in the BED layout used by tensorQTL: a tab-delimited file,
+optionally gzipped, with a header line. The first four columns are the chromosome, start,
+end and gene ID; the remaining columns are samples, named by IID in any order. As in a
+BED file, positions are 0-based and half-open, so `end` is the transcription start site
+(TSS) and `start` is TSS - 1. Values should be normalized (e.g. TMM with an inverse normal
+transform per gene) and complete.
+
+```
+#chr  start    end      gene_id  sample1  sample2  sample3
+1     1000999  1001000  GENE1    -0.42    1.13     0.08
+```
+
 ## Outputs
 
 ### Step 1 Intermediate
@@ -139,3 +153,22 @@ The parquet files have the following schema:
 | LOG10P_LRT | double | Deprecated alias for `LOG10P_HET_VS_HOM`; retained for compatibility |
 | CONVERGED | bool | Binary traits only. Whether every iterative logistic fit used for this row converged (a fit that was not needed counts as converged). Treat rows with `False` with caution |
 | phenotype | string | phenotype name (only output if using `--no-partition-phenotypes`) |
+
+### cis Results
+
+`cis` writes two outputs to `--outdir`:
+
+```
+outdir/
+├── genes.parquet
+├── nominal/
+│   ├── _SUCCESS
+│   ├── part-0_000000.parquet
+```
+
+- `nominal/` has one row per tested gene-variant pair, with the step 2 fields above,
+  `gene_id`, and `TSS_DISTANCE` (variant position minus TSS).
+- `genes.parquet` has one row per gene (`gene_id`, `chrom`, `tss`), with its lead variant
+  (the smallest `LOG10P_CCT`) and that variant's fields, and `N_VARIANTS`, the number of
+  variants tested. Genes with no variants in their window have `N_VARIANTS` 0 and empty
+  fields.

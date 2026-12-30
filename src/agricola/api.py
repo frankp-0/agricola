@@ -4,7 +4,7 @@
 
 """Public Python API for agricola."""
 
-from .pipeline import step1, step2
+from .pipeline import cis, step1, step2
 from .types import TestType, TraitType
 
-__all__ = ["TestType", "TraitType", "step1", "step2"]
+__all__ = ["TestType", "TraitType", "cis", "step1", "step2"]

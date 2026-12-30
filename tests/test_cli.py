@@ -4,7 +4,8 @@
 
 """Tests for the command-line interface and its input-file loading.
 
-- End to end: step1, step2 and all-steps run through the CLI on the toy data.
+- End to end: step1, step2, all-steps and cis run through the CLI on the toy data; cis
+  aligns the expression file's samples with the .psam file.
 - Input loading: sample filtering in .psam order, categorical covariates, and rejection
   of duplicate IIDs and mismatched plink/lanc file counts.
 """
@@ -20,6 +21,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from agricola import cis
 from agricola.cli import app
 from agricola.cli.data import load_lanc_data, load_pheno_and_covars, load_samples
 from agricola.validation.common import _prepare_x
@@ -210,6 +212,69 @@ def test_step2_binary_release_smoke(toy_cli_files):
     assert parquet_files
     table = pq.read_table(parquet_files[0])
     assert table.num_rows > 0
+
+
+def test_cis_aligns_expression_samples_with_psam(toy_cli_files, tmp_path):
+    """The expression file lists samples in reverse order and lacks Sample_3; the CLI
+    gives the same results as the Python function on correctly aligned inputs."""
+    rng = np.random.default_rng(3)
+    psam = [f"Sample_{i + 1}" for i in range(20)]
+    kept = [sample for sample in psam if sample != "Sample_3"]
+    expression = pd.DataFrame(rng.normal(size=(2, len(kept))), columns=kept)
+    genes = pd.DataFrame(
+        {"gene_id": ["GENE_A", "GENE_B"], "chrom": ["22", "20"], "tss": [30_000_000, 10_000_000]}
+    )
+    bed = pd.DataFrame(
+        {
+            "#chr": genes["chrom"],
+            "start": genes["tss"] - 1,
+            "end": genes["tss"],
+            "gene_id": genes["gene_id"],
+        }
+    )
+    bed = pd.concat([bed, expression[kept[::-1]]], axis=1)
+    bed.to_csv(tmp_path / "expression.bed.gz", sep="\t", index=False)
+
+    result = runner.invoke(
+        app,
+        [
+            "cis",
+            "--plink-list",
+            toy_cli_files["plink_list"],
+            "--lanc-list",
+            toy_cli_files["lanc_list"],
+            "--expression",
+            str(tmp_path / "expression.bed.gz"),
+            "--covar-file",
+            toy_cli_files["covar_file"],
+            "--outdir",
+            str(tmp_path / "cli"),
+            "--cis-window",
+            "8000000",
+            "--min-ac",
+            "1",
+        ],
+    )
+    assert result.exit_code == 0, result.stdout
+
+    covars = pd.read_csv(toy_cli_files["covar_file"], sep="\t").set_index("#IID")
+    idx_sample = np.array([psam.index(sample) for sample in kept], dtype=np.uint32)
+    datasets, _, _ = load_lanc_data(
+        None, str(toy_cli_files["plink_list"]), None, str(toy_cli_files["lanc_list"]), None
+    )
+    cis(
+        datasets,
+        expression[kept].to_numpy().T,
+        covars.loc[kept].to_numpy(),
+        genes,
+        tmp_path / "api",
+        window=8_000_000,
+        min_ac=1,
+        idx_sample=idx_sample,
+    )
+    cli = pd.read_parquet(tmp_path / "cli" / "genes.parquet")
+    api = pd.read_parquet(tmp_path / "api" / "genes.parquet")
+    pd.testing.assert_frame_equal(cli, api)
 
 
 def test_load_samples_filters_in_psam_order(tmp_path):

@@ -3,6 +3,7 @@
 `agricola` provides a command-line interface for running local-ancestry-aware GWAS.
 The whole-genome regression and single variant tests can be performed in
 **two steps** (`step1`, `step2`) or in a **single pipeline** (`all-steps`).
+`cis` maps cis-eQTLs with the same tests.
 
 ---
 
