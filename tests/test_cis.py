@@ -13,7 +13,8 @@
   (from the step 2 kernels), for score and Wald tests with and without the
   local-ancestry adjustment, also when permutations are tested in padded chunks. The
   beta p-value's small-p asymptote continues the exact CDF, and the q-values are
-  Storey's (pi0 times Benjamini-Hochberg). The permutation kernels' float32 CCT matches
+  Storey's (pi0 times Benjamini-Hochberg). The empirical p-value counts permutations
+  at least as extreme. The permutation kernels' float32 CCT matches
   step 2's, including at p = 1, and its closed-form chi-square tails match scipy.
 - Input validation: a table of invalid inputs and the expected error.
 """
@@ -29,7 +30,12 @@ from scipy.stats import chi2, false_discovery_control
 
 from agricola import step2
 from agricola.pipeline.cis import cis, run
-from agricola.pipeline.cis.permutations import _log10p_beta, _log10q_storey, permutation_indices
+from agricola.pipeline.cis.permutations import (
+    _log10p_beta,
+    _log10q_storey,
+    gene_pvalues,
+    permutation_indices,
+)
 from agricola.pipeline.step2.block import _log10p_cct as _step2_log10p_cct
 from agricola.statistics.permutation import _chi2_tails
 from agricola.statistics.permutation import _log10p_cct as _permutation_log10p_cct
@@ -160,6 +166,15 @@ def test_chi2_tails_match_scipy():
             if df <= 2:
                 np.testing.assert_allclose(q, chi2.cdf(x, df), rtol=1e-10, atol=1e-300)
         assert np.isnan(_chi2_tails(jnp.asarray(x), 0, 6)[0]).all()
+
+
+def test_empirical_pvalue_counts_permutations_at_least_as_extreme():
+    """Two of four permutation minima are at least as small as -2 (one ties), so
+    LOG10P_PERM is log10(3 / 5); a gene with no tested pair gets NaN."""
+    minima = np.array([[-3.0, -1.0, -2.0, -0.5], [np.inf] * 4])
+    genes = gene_pvalues(np.array([-2.0, np.nan]), minima)
+    np.testing.assert_allclose(genes["LOG10P_PERM"][0], np.log10(3 / 5))
+    assert genes.iloc[1].isna().all()
 
 
 def test_beta_pvalue_asymptote_continues_the_exact_cdf():

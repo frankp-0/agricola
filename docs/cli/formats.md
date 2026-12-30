@@ -184,3 +184,15 @@ distribution fitted to these minima gives the p-value of the observed minimum.
 | BETA_SHAPE1, BETA_SHAPE2 | double | Shape parameters of the beta distribution fitted to the permutation minima (empty if the fit fails, which is possible with few permutations) |
 | LOG10P_BETA | double | Gene-level p-value: the observed minimum `LOG10P_CCT` under the fitted beta distribution |
 | LOG10Q | double | Storey q-value of `LOG10P_BETA` across genes, with the proportion of null genes estimated at lambda = 0.5. Genes with `LOG10Q` below log10(0.05) are eGenes at a 5% false discovery rate |
+
+#### Ancestry-specific effects at the lead variant
+
+The lead variant's fields in `genes.parquet` include its per-ancestry tests
+(`LOG10P_{anc}`), the het and hom tests, and the het-vs-hom test (`LOG10P_HET_VS_HOM`).
+These are nominal p-values: they do not account for the lead being chosen as the most
+significant variant, which makes them far too small for genes without an eQTL. Use them
+only among eGenes, with a multiple-testing correction across eGenes (for example
+Benjamini-Hochberg or Bonferroni over the eGenes and the tests you use). For instance, an
+eGene whose lead has a significant `LOG10P_{anc}` for one ancestry has an effect in that
+ancestry, and a significant `LOG10P_HET_VS_HOM` indicates effects that differ between
+ancestries.
