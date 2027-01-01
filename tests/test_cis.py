@@ -15,7 +15,8 @@
   (from the step 2 kernels), for score and Wald tests with and without the
   local-ancestry adjustment, also when permutations are tested in padded chunks. The
   beta p-value's small-p asymptote continues the exact CDF, and the q-values are
-  Storey's (pi0 times Benjamini-Hochberg). The empirical p-value counts permutations
+  Storey's (pi0 times Benjamini-Hochberg). Permutation chunks count a copy of the
+  permuted expression per device. The empirical p-value counts permutations
   at least as extreme. The permutation kernels' float32 CCT matches
   step 2's, including at p = 1, and its closed-form chi-square tails match scipy.
 - Independent signals: the forward-backward selection on scripted scans, and a rescan
@@ -34,7 +35,7 @@ from scipy.stats import chi2, false_discovery_control
 
 from agricola import step2
 from agricola.io.genotypes import condition_dosages
-from agricola.pipeline.cis import cis, independent, run
+from agricola.pipeline.cis import cis, independent, permutations, run
 from agricola.pipeline.cis.permutations import (
     _log10p_beta,
     _log10q_storey,
@@ -197,6 +198,24 @@ def test_empirical_pvalue_counts_permutations_at_least_as_extreme():
     genes = gene_pvalues(np.array([-2.0, np.nan]), minima)
     np.testing.assert_allclose(genes["LOG10P_PERM"][0], np.log10(3 / 5))
     assert genes.iloc[1].isna().all()
+
+
+def test_permutation_chunk_counts_a_copy_of_the_expression_per_device(monkeypatch):
+    """Each device holds the permuted expression in full and a share of the variants, so
+    with the memory split across more devices, fewer permutations fit at once."""
+    monkeypatch.setattr(permutations, "available_bytes", lambda: 64_000_000_000)
+    N, B, K, G = 5000, 1000, 3, 40
+
+    def expected(devices):
+        per_column = 16 * (2 * N + 2 * -(-B // devices) * (K + 1))
+        return 64_000_000_000 // devices // (per_column * G)
+
+    for devices in (1, 8, 32):
+        chunk = permutations.permutation_chunk(10_000, G, N, B, K, devices)
+        assert chunk == min(10_000, max(1, expected(devices)))
+    one, many = (permutations.permutation_chunk(10_000, G, N, B, K, d) for d in (1, 32))
+    assert many < one
+    assert permutations.permutation_chunk(3, G, N, B, K, 1) == 3  # never more than R
 
 
 def test_beta_pvalue_asymptote_continues_the_exact_cdf():

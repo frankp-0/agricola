@@ -186,7 +186,7 @@ def _cis_chromosome(
         # Test as many permutations at once as fit, in equal chunks so each compiles once;
         # the last chunk is padded with repeated permutations, which are then dropped
         N, K = null.Y.shape[0], len(dataset.ancestries)
-        chunk = permutation_chunk(R, n_genes, N, config.block_size, K)
+        chunk = permutation_chunk(R, n_genes, N, config.block_size, K, config.n_devices)
         n_chunks = -(-R // chunk)
         chunk = -(-R // n_chunks)
         order = np.concatenate([order, order[: n_chunks * chunk - R]])

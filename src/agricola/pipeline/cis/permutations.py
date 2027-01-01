@@ -72,15 +72,31 @@ def permuted_expression(Y: Array, Q: Array, order: np.ndarray) -> Array:
     return stdize(Y - Q @ (Q.T @ Y))
 
 
-def permutation_chunk(n_permutations: int, n_genes: int, n_samples: int, B: int, K: int) -> int:
+def permutation_chunk(
+    n_permutations: int, n_genes: int, n_samples: int, B: int, K: int, n_devices: int = 1
+) -> int:
     """How many permutations of a block's genes to test at once, at least 1.
 
-    A chunk holds a few float64 copies of the permuted expression, (N, R * G), and a
-    few dozen values per variant and column in the kernel, (B, R * G); it may use the
-    memory a step 2 block may use (see `agricola.pipeline.step2.memory`).
+    Each device holds, per column (gene and permutation), the permuted expression twice
+    while it is formed, (N,), since every device gets a full copy, and for its share of
+    the block's variants the kernel's p-values and the minimum's copy of them,
+    (B / devices, K + 1). XLA's memory analysis of these stages gives about
+    4 * (2N + 2B(K + 1)) bytes per column in float32 on one device; the estimate below uses
+    float64 sizes and a margin of 2. Each device may use its share of the memory a step 2
+    block may use (see `agricola.pipeline.step2.memory`).
+
+    Args:
+        n_permutations: Number of permutations R.
+        n_genes: Gene columns per block G.
+        n_samples: Number of samples N.
+        B: Variants per block.
+        K: Number of ancestries.
+        n_devices: Number of devices the block's variants are split across.
     """
-    bytes_per_permutation = 8 * n_genes * (4 * n_samples + B * (5 * K + 10))
-    return min(n_permutations, max(1, available_bytes() // bytes_per_permutation))
+    variants_per_device = -(-B // n_devices)
+    bytes_per_column = 2 * 8 * (2 * n_samples + 2 * variants_per_device * (K + 1))
+    budget = available_bytes() // n_devices
+    return min(n_permutations, max(1, budget // (bytes_per_column * n_genes)))
 
 
 def block_minima(
