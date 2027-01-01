@@ -1,8 +1,27 @@
 # eQTL Mapping
 
+!!! warning "Experimental"
+
+    `cis` is new and validated on simulated data only. Its options and output columns may
+    change in minor releases.
+
 `agricola cis` maps cis-eQTLs with the same local-ancestry-aware tests as step 2. It
 takes gene expression in tensorQTL's BED layout (see
 [File Formats](formats.md#gene-expression)), one file per tissue or cell type.
+
+## Samples, genes and effect sizes
+
+- **Samples must be unrelated.** `cis` does not use step 1 predictions, so its tests
+  treat samples as independent, and its permutations assume that samples are
+  exchangeable. Remove relatives (for example one of each pair with kinship above 0.0884,
+  second degree) before mapping.
+- **Filter out genes detected in few samples.** A gene with many zero counts has many
+  tied values after the inverse normal transform, and its p-values can be unreliable.
+  This matters most for pseudobulk, where lowly expressed genes are often zero.
+- **Effects are in standard deviations of adjusted expression.** `cis` standardizes
+  each gene's expression after regressing out the covariates, so `BETA_{anc}` and
+  `BETA_HOM` are per allele, in standard deviations of covariate-adjusted expression.
+  They depend on the covariates used, so compare them between studies with care.
 
 ## Bulk expression
 

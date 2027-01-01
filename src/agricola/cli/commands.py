@@ -444,7 +444,7 @@ def cis(
     log: Log = None,
     verbose: Verbose = False,
 ) -> None:
-    """Map cis-eQTLs: test each gene against the variants near its TSS, written to --outdir."""
+    """Map cis-eQTLs (experimental): test each gene against the variants near its TSS."""
     setup_logging(log, verbose)
     set_cpu_devices(devices)
     report_devices(backend)
