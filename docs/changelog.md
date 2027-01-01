@@ -2,6 +2,27 @@
 
 Notable changes to agricola (starting with v1.0.0) will be documented here.
 
+## [v1.10.0] - 2027-01-01
+
+[v1.10.0]: https://github.com/frankp-0/agricola/compare/v1.9.0...v1.10.0
+
+### Added
+
+- `cis` (experimental): cis-eQTL mapping with step 2's local-ancestry-aware tests, from
+  expression in tensorQTL's BED layout. It writes every gene-variant pair and each
+  gene's lead variant. `--permutations` adds gene-level p-values (beta approximation)
+  and q-values for eGenes, overall and per ancestry; `--independent` finds each eGene's
+  independent signals by stepwise conditioning. See the
+  [eQTL Mapping](cli/eqtl.md) guide.
+- `--condition-list` for `step2`, `all-steps` and `cis`: condition the tests on the
+  listed variants' dosages, as in regenie. A conditioning variant's own homogeneous
+  test is then empty.
+
+### Fixed
+
+- Step 2's automatic block size now scales with the number of ancestries. v1.9.0
+  underestimated the memory needed with more than two ancestries.
+
 ## [v1.9.0] - 2026-12-27
 
 [v1.9.0]: https://github.com/frankp-0/agricola/compare/v1.8.0...v1.9.0
